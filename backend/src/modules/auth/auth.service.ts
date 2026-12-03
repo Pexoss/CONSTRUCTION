@@ -46,7 +46,19 @@ export interface AuthTokens {
   refreshToken: string;
 }
 
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 class AuthService {
+  private async findCompanyByCode(companyCode: string) {
+    const code = companyCode.trim();
+    if (!code) return null;
+    return Company.findOne({
+      code: { $regex: `^${escapeRegex(code)}$`, $options: "i" },
+    });
+  }
+
   /**
    * Register a new company and create the first superadmin user
    */
@@ -152,11 +164,9 @@ class AuthService {
       throw new Error("Company code is required");
     }
 
-    const company = await Company.findOne({
-      code: data.companyCode.toUpperCase(),
-    });
+    const company = await this.findCompanyByCode(data.companyCode);
 
-    if (!company || company.subscription.status !== "active") {
+    if (!company || company.subscription?.status !== "active") {
       throw new Error("Invalid or inactive company code");
     }
 
@@ -222,10 +232,8 @@ class AuthService {
    * Login user using email + company code
    */
   async login(data: LoginData): Promise<{ user: any; tokens: AuthTokens }> {
-    const company = await Company.findOne({
-      code: data.companyCode.toUpperCase(),
-    });
-    if (!company || company.subscription.status !== "active")
+    const company = await this.findCompanyByCode(data.companyCode);
+    if (!company || company.subscription?.status !== "active")
       throw new Error("Empresa não encontrada ou inativa");
 
     const user = await User.findOne({

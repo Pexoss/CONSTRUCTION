@@ -98,6 +98,9 @@ export interface IBilling extends Document {
   paymentMethod?: string;
   
   notes?: string;
+  isDeadDebt?: boolean;
+  deadDebtAt?: Date;
+  deadDebtNote?: string;
   createdAt?: Date;
   updatedAt?: Date;
 }

@@ -32,11 +32,15 @@ const ChargeSchema = new Schema<ICharge>(
     payments: { type: [ChargePaymentSchema], default: [] },
     notes: { type: String, trim: true },
     createdBy: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    isDeadDebt: { type: Boolean, default: false, index: true },
+    deadDebtAt: { type: Date },
+    deadDebtNote: { type: String, trim: true },
   },
   { timestamps: true },
 );
 
 ChargeSchema.index({ companyId: 1, customerId: 1, status: 1 });
+ChargeSchema.index({ companyId: 1, isDeadDebt: 1 });
 
 ChargeSchema.pre("validate", async function (next) {
   if (this.chargeNumber) return next();

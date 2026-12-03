@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "react-toastify";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import Layout from "../../components/Layout";
 import { useAuth } from "../../hooks/useAuth";
 import { features } from "../../config/features";
@@ -13,7 +13,10 @@ import { billingService } from "../billings/billing.service";
 import { customerService } from "../customers/customer.service";
 import {
   billingMatchesBoardFilters,
+  DEAD_DEBT_FILTER_PARAM,
+  DEAD_DEBT_FILTER_VALUE,
   FinancialBoardUrlFilters,
+  isDeadDebtOnlyFromSearchParams,
   isWithoutChargeOnlyFromSearchParams,
   WITHOUT_CHARGE_FILTER_PARAM,
 } from "./financialBoardFilters";
@@ -287,6 +290,27 @@ const isBillingEligibleForCharge = (billing: any): boolean =>
   !billingHasInvoiceLink(billing) &&
   getBillingOutstanding(billing) > 0.01;
 
+const canMarkAsDeadDebt = (status?: string): boolean =>
+  status !== "paid" && status !== "cancelled";
+
+const confirmToggleDeadDebt = (
+  kind: "fechamento" | "cobrança",
+  currentlyDead: boolean,
+): boolean => {
+  if (currentlyDead) {
+    return window.confirm(
+      kind === "fechamento"
+        ? "Reativar este fechamento no dia a dia?"
+        : "Reativar esta cobrança no dia a dia? Os fechamentos vinculados também voltam a aparecer.",
+    );
+  }
+  return window.confirm(
+    kind === "fechamento"
+      ? "Marcar este fechamento como dívida morta?\n\nEle some das listas do dia a dia. Para baixar ou tentar cobrar de novo, use o botão Dívidas mortas."
+      : "Marcar esta cobrança como dívida morta?\n\nA cobrança e os fechamentos vinculados somem do dia a dia. Para baixar ou tentar cobrar de novo, use o botão Dívidas mortas.",
+  );
+};
+
 /** Nova fatura (documento fiscal): permite fechamento já quitado, desde que não cancelado nem já vinculado a NF. */
 const isBillingEligibleForInvoiceDocument = (billing: any): boolean => {
   if (!billing || typeof billing !== "object") return false;
@@ -352,9 +376,25 @@ type FinBillSortKey =
 
 const FinancialCenterPage: React.FC = () => {
   const queryClient = useQueryClient();
+  const location = useLocation();
   const { user } = useAuth();
   const canManageFinancialUser = canManageFinancial(user?.role);
   const [searchParams, setSearchParams] = useSearchParams();
+  const returnToFromOrigin = (() => {
+    const raw = (location.state as { returnTo?: string } | null)?.returnTo;
+    if (typeof raw !== "string" || !raw.startsWith("/") || raw.startsWith("//")) {
+      return null;
+    }
+    if (raw === "/billings" || raw.startsWith("/billings?")) return raw;
+    if (raw === "/rentals" || raw.startsWith("/rentals?")) return raw;
+    return null;
+  })();
+  const returnToRef = useRef(returnToFromOrigin);
+  if (returnToFromOrigin) returnToRef.current = returnToFromOrigin;
+  const financeBackTo = returnToRef.current || "/dashboard";
+  const financeBackLabel = financeBackTo.startsWith("/billings")
+    ? "Voltar aos vencimentos"
+    : "Voltar";
   const [selectedBillingIds, setSelectedBillingIds] = useState<string[]>([]);
   const tabParam = searchParams.get("tab");
   const activeTab: "billings" | "charges" | "invoices" =
@@ -414,12 +454,14 @@ const FinancialCenterPage: React.FC = () => {
     next: { total: number; outstandingAmount: number };
     diff: { total: number; outstandingAmount: number };
   } | null>(null);
+  const highlightBillingId = searchParams.get("billing") || "";
   const customerFilter = searchParams.get("customer") || "";
   const itemFilter = searchParams.get("item") || "";
   const obraFilter = searchParams.get("obra") || "";
   const periodStartFilter = searchParams.get("start") || "";
   const periodEndFilter = searchParams.get("end") || "";
   const withoutChargeOnlyFilter = isWithoutChargeOnlyFromSearchParams(searchParams);
+  const deadDebtOnlyFilter = isDeadDebtOnlyFromSearchParams(searchParams);
   const emitenteInvoiceBoardFilter = searchParams.get("emitente") || "";
 
   const [invoiceBillingIssuerForCreate, setInvoiceBillingIssuerForCreate] = useState<string>("");
@@ -479,6 +521,7 @@ const FinancialCenterPage: React.FC = () => {
         periodStartFilter,
         periodEndFilter,
         emitenteInvoiceBoardFilter,
+        deadDebtOnlyFilter,
       ] as const,
     [
       customerFilter,
@@ -487,6 +530,7 @@ const FinancialCenterPage: React.FC = () => {
       periodStartFilter,
       periodEndFilter,
       emitenteInvoiceBoardFilter,
+      deadDebtOnlyFilter,
     ],
   );
 
@@ -497,12 +541,14 @@ const FinancialCenterPage: React.FC = () => {
         startDate: periodStartFilter || undefined,
         endDate: periodEndFilter || undefined,
         billingIssuerId: emitenteInvoiceBoardFilter || undefined,
+        deadDebt: deadDebtOnlyFilter ? "only" : undefined,
       }),
     [
       customerFilter,
       periodStartFilter,
       periodEndFilter,
       emitenteInvoiceBoardFilter,
+      deadDebtOnlyFilter,
     ],
   );
 
@@ -782,6 +828,47 @@ const FinancialCenterPage: React.FC = () => {
     onError: (error: any) => toast.error(error?.response?.data?.message || "Falha ao cancelar fechamento."),
   });
 
+  const toggleBillingDeadDebtMutation = useMutation({
+    mutationFn: ({ billingId, isDeadDebt }: { billingId: string; isDeadDebt: boolean }) =>
+      billingService.toggleDeadDebt(billingId, isDeadDebt),
+    onSuccess: (_data, variables) => {
+      toast.success(
+        variables.isDeadDebt
+          ? "Fechamento marcado como dívida morta. Encontre em Dívidas mortas."
+          : "Fechamento reativado no dia a dia.",
+      );
+      queryClient.invalidateQueries({ queryKey: ["financial-board"] });
+      queryClient.invalidateQueries({ queryKey: ["billings"] });
+    },
+    onError: (error: any) =>
+      toast.error(error?.response?.data?.message || "Falha ao atualizar dívida morta."),
+  });
+
+  const toggleChargeDeadDebtMutation = useMutation({
+    mutationFn: ({ chargeId, isDeadDebt }: { chargeId: string; isDeadDebt: boolean }) =>
+      chargeService.toggleDeadDebt(chargeId, isDeadDebt),
+    onSuccess: (_data, variables) => {
+      toast.success(
+        variables.isDeadDebt
+          ? "Cobrança marcada como dívida morta. Encontre em Dívidas mortas."
+          : "Cobrança reativada no dia a dia.",
+      );
+      queryClient.invalidateQueries({ queryKey: ["financial-board"] });
+      queryClient.invalidateQueries({ queryKey: ["billings"] });
+      if (variables.isDeadDebt && !deadDebtOnlyFilter) {
+        setChargeModal(null);
+      } else {
+        setChargeModal((current: any) =>
+          current && current._id === variables.chargeId
+            ? { ...current, isDeadDebt: variables.isDeadDebt }
+            : current,
+        );
+      }
+    },
+    onError: (error: any) =>
+      toast.error(error?.response?.data?.message || "Falha ao atualizar dívida morta."),
+  });
+
   const refreshBillingMutation = useMutation({
     mutationFn: (billingId: string) => billingService.refreshBilling(billingId),
     onSuccess: () => {
@@ -903,6 +990,13 @@ const FinancialCenterPage: React.FC = () => {
       { tieBreaker: { key: "period", dir: "asc" } },
     );
   }, [billingsFilteredForTable, finBillSort]);
+
+  useEffect(() => {
+    if (!highlightBillingId) return;
+    const el = document.getElementById(`billing-${highlightBillingId}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [highlightBillingId, tableBillings]);
 
   const billingMatchesGlobalFilter = useCallback(
     (billing: any) => billingMatchesBoardFilters(billing, filterParamsShared),
@@ -1429,14 +1523,14 @@ const FinancialCenterPage: React.FC = () => {
 
   if (!features.financialUnifiedModule) {
     return (
-      <Layout title="Financeiro" backTo="/dashboard">
+      <Layout title="Financeiro" backTo={financeBackTo} backLabel={financeBackLabel}>
         <p className="text-sm text-gray-600">Módulo financeiro unificado está desabilitado por feature flag.</p>
       </Layout>
     );
   }
 
   return (
-    <Layout title="Financeiro" backTo="/dashboard">
+    <Layout title="Financeiro" backTo={financeBackTo} backLabel={financeBackLabel}>
       <div className="space-y-6">
         {!canManageFinancialUser ? (
           <div
@@ -1549,6 +1643,26 @@ const FinancialCenterPage: React.FC = () => {
             <input
               type="checkbox"
               className="rounded border-gray-300"
+              checked={deadDebtOnlyFilter}
+              onChange={(e) => {
+                const next = new URLSearchParams(searchParams);
+                if (e.target.checked) {
+                  next.set(DEAD_DEBT_FILTER_PARAM, DEAD_DEBT_FILTER_VALUE);
+                  next.set(WITHOUT_CHARGE_FILTER_PARAM, "0");
+                } else {
+                  next.delete(DEAD_DEBT_FILTER_PARAM);
+                }
+                setSearchParams(next, { replace: true });
+              }}
+            />
+            <span>
+              Só dívidas mortas (clientes marcados — para baixa ou nova tentativa de cobrança)
+            </span>
+          </label>
+          <label className="mt-4 flex items-center gap-2 text-sm cursor-pointer select-none">
+            <input
+              type="checkbox"
+              className="rounded border-gray-300"
               checked={withoutChargeOnlyFilter}
               onChange={(e) => {
                 const next = new URLSearchParams(searchParams);
@@ -1580,6 +1694,16 @@ const FinancialCenterPage: React.FC = () => {
           </div>
         </details>
 
+        {deadDebtOnlyFilter ? (
+          <div
+            role="status"
+            className="rounded-lg border border-amber-400 bg-amber-50 px-4 py-3 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100"
+          >
+            Exibindo só fechamentos e cobranças marcados como <strong>dívida morta</strong>.
+            Baixe ou tente cobrar por aqui. Para voltar ao dia a dia, desmarque o filtro.
+          </div>
+        ) : null}
+
         <div className="border rounded-md p-2">
           <div className="flex flex-wrap gap-2 mb-3 items-center">
             <button
@@ -1600,6 +1724,27 @@ const FinancialCenterPage: React.FC = () => {
             >
               Faturas
             </button>
+            <button
+              type="button"
+              className={`ml-auto px-3 py-1.5 rounded-md text-sm font-medium ${
+                deadDebtOnlyFilter
+                  ? "bg-amber-600 text-white"
+                  : "border border-amber-400 text-amber-800 dark:text-amber-200"
+              }`}
+              onClick={() => {
+                const next = new URLSearchParams(searchParams);
+                if (deadDebtOnlyFilter) {
+                  next.delete(DEAD_DEBT_FILTER_PARAM);
+                } else {
+                  next.set(DEAD_DEBT_FILTER_PARAM, DEAD_DEBT_FILTER_VALUE);
+                  next.set(WITHOUT_CHARGE_FILTER_PARAM, "0");
+                }
+                setSearchParams(next, { replace: true });
+              }}
+              title="Fechamentos e cobranças marcados como dívida morta — escondidos do dia a dia"
+            >
+              Dívidas mortas
+            </button>
           </div>
 
           {activeTab === "billings" && (
@@ -1609,7 +1754,7 @@ const FinancialCenterPage: React.FC = () => {
                   <p className="text-sm font-medium text-gray-800 dark:text-gray-200">Lista de fechamentos</p>
                   <p className="text-2xs text-gray-500 dark:text-gray-400">
                     {canManageFinancialUser
-                      ? "Marque linhas elegíveis e use Criar cobrança."
+                      ? "Marque linhas elegíveis e use Criar cobrança. Dívida morta esconde o fechamento do dia a dia."
                       : "Consulte os fechamentos e use o botão PDF em cada linha."}
                   </p>
                 </div>
@@ -1724,8 +1869,22 @@ const FinancialCenterPage: React.FC = () => {
                           const tipo =
                             rentalTypeLabel[String(bill.rentalType || "")] || bill.rentalType || "—";
                           const canSelectForCharge = isBillingEligibleForCharge(bill);
+                          const isHighlighted = highlightBillingId === String(bill._id);
+                          const billingIsDeadDebt = Boolean(
+                            bill.isDeadDebt || bill.customerId?.isDeadDebt,
+                          );
                           return (
-                            <tr key={bill._id} className="hover:bg-gray-50 dark:hover:bg-gray-800/80">
+                            <tr
+                              key={bill._id}
+                              id={`billing-${bill._id}`}
+                              className={
+                                isHighlighted
+                                  ? "bg-indigo-50 dark:bg-indigo-950/40 ring-2 ring-inset ring-indigo-300 dark:ring-indigo-700 scroll-mt-24"
+                                  : billingIsDeadDebt
+                                    ? "bg-amber-50/80 dark:bg-amber-950/30 hover:bg-amber-100/80 dark:hover:bg-amber-950/45"
+                                    : "hover:bg-gray-50 dark:hover:bg-gray-800/80"
+                              }
+                            >
                               {canManageFinancialUser ? (
                                 <td className="px-2 py-2 text-center">
                                   {canSelectForCharge ? (
@@ -1746,7 +1905,16 @@ const FinancialCenterPage: React.FC = () => {
                                   )}
                                 </td>
                               ) : null}
-                              <td className="px-2 py-2 font-medium">{bill.customerId?.name || "Cliente"}</td>
+                              <td className="px-2 py-2 font-medium">
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <span>{bill.customerId?.name || "Cliente"}</span>
+                                  {billingIsDeadDebt ? (
+                                    <span className="inline-flex px-1.5 py-0.5 rounded text-2xs font-medium bg-amber-200 text-amber-950 dark:bg-amber-900/70 dark:text-amber-100">
+                                      Dívida morta
+                                    </span>
+                                  ) : null}
+                                </div>
+                              </td>
                               <td className="px-2 py-2 whitespace-nowrap">
                                 {bill.periodStart
                                   ? formatDateNoTimezoneShift(bill.periodStart)
@@ -1897,6 +2065,29 @@ const FinancialCenterPage: React.FC = () => {
                                           Atualizar
                                         </button>
                                       ) : null}
+                                      {canMarkAsDeadDebt(bill.status) ? (
+                                        <button
+                                          type="button"
+                                          className={`px-2 py-0.5 border rounded text-xs ${
+                                            bill.isDeadDebt
+                                              ? "border-amber-400 text-amber-900 dark:text-amber-200"
+                                              : "border-amber-300 text-amber-800 dark:text-amber-200"
+                                          }`}
+                                          disabled={toggleBillingDeadDebtMutation.isPending}
+                                          onClick={() => {
+                                            const next = !Boolean(bill.isDeadDebt);
+                                            if (!confirmToggleDeadDebt("fechamento", Boolean(bill.isDeadDebt))) {
+                                              return;
+                                            }
+                                            toggleBillingDeadDebtMutation.mutate({
+                                              billingId: bill._id,
+                                              isDeadDebt: next,
+                                            });
+                                          }}
+                                        >
+                                          {bill.isDeadDebt ? "Reativar" : "Dívida morta"}
+                                        </button>
+                                      ) : null}
                                     </>
                                   ) : null}
                                 </div>
@@ -1948,6 +2139,9 @@ const FinancialCenterPage: React.FC = () => {
                     const chargeFinancialResponsibleLabel =
                       getChargeFinancialResponsibleLabel(charge);
                     const chargeRentalLinks = getChargeRentalLinks(charge);
+                    const chargeIsDeadDebt = Boolean(
+                      charge.isDeadDebt || charge.customerId?.isDeadDebt,
+                    );
                     return (
                     <div
                       key={charge._id}
@@ -1956,6 +2150,8 @@ const FinancialCenterPage: React.FC = () => {
                           ? "bg-gray-100 border-gray-300 text-gray-500 dark:bg-gray-800/80 dark:border-gray-600 dark:text-gray-400 hover:bg-gray-200/80 dark:hover:bg-gray-700/60 opacity-80"
                           : charge.status === "paid"
                             ? "bg-emerald-50 border-emerald-200/90 dark:bg-emerald-950/40 dark:border-emerald-800/50 hover:bg-emerald-100/90 dark:hover:bg-emerald-900/45"
+                            : chargeIsDeadDebt
+                              ? "bg-amber-50/80 border-amber-300 dark:bg-amber-950/30 dark:border-amber-800 hover:bg-amber-100/80 dark:hover:bg-amber-950/45"
                             : "hover:bg-gray-50 dark:hover:bg-gray-800/60"
                       }`}
                       onDoubleClick={() => openChargeModal(charge)}
@@ -1970,6 +2166,11 @@ const FinancialCenterPage: React.FC = () => {
                           }`}
                         >
                           {charge.customerId?.name || "Cliente"}
+                          {chargeIsDeadDebt ? (
+                            <span className="ml-2 inline-flex align-middle px-1.5 py-0.5 rounded text-2xs font-medium bg-amber-200 text-amber-950 dark:bg-amber-900/70 dark:text-amber-100">
+                              Dívida morta
+                            </span>
+                          ) : null}
                         </p>
                         {chargeObraLabel ? (
                           <p
@@ -2085,6 +2286,26 @@ const FinancialCenterPage: React.FC = () => {
                         >
                           PDF
                         </button>
+                        {canManageFinancialUser && canMarkAsDeadDebt(charge.status) ? (
+                          <button
+                            type="button"
+                            className="px-3 py-1.5 border border-amber-300 text-amber-800 dark:border-amber-700 dark:text-amber-200 rounded-md text-sm"
+                            disabled={toggleChargeDeadDebtMutation.isPending}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const next = !Boolean(charge.isDeadDebt);
+                              if (!confirmToggleDeadDebt("cobrança", Boolean(charge.isDeadDebt))) {
+                                return;
+                              }
+                              toggleChargeDeadDebtMutation.mutate({
+                                chargeId: charge._id,
+                                isDeadDebt: next,
+                              });
+                            }}
+                          >
+                            {charge.isDeadDebt ? "Reativar" : "Dívida morta"}
+                          </button>
+                        ) : null}
                       </div>
                     </div>
                   );
@@ -2208,6 +2429,11 @@ const FinancialCenterPage: React.FC = () => {
                   >
                     {chargeStatusLabel[String(chargeModal.status)] || chargeModal.status}
                   </span>
+                  {chargeModal.isDeadDebt || chargeModal.customerId?.isDeadDebt ? (
+                    <span className="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium bg-amber-200 text-amber-950 dark:bg-amber-900/70 dark:text-amber-100">
+                      Dívida morta
+                    </span>
+                  ) : null}
                 </div>
                 <p className="text-sm text-gray-600 dark:text-gray-400 mt-1 truncate">
                   {chargeModal.customerId?.name || "Cliente"}
@@ -2923,6 +3149,29 @@ const FinancialCenterPage: React.FC = () => {
                         onClick={() => handleGenerateInvoiceFromCharge()}
                       >
                         Gerar fatura
+                      </button>
+                    ) : null}
+                    {canManageFinancialUser && canMarkAsDeadDebt(chargeModal.status) ? (
+                      <button
+                        type="button"
+                        className="px-4 py-2 border border-amber-300 text-amber-800 dark:border-amber-700 dark:text-amber-200 rounded-lg text-sm font-medium hover:bg-amber-50 dark:hover:bg-amber-950/30 disabled:opacity-50"
+                        disabled={toggleChargeDeadDebtMutation.isPending}
+                        onClick={() => {
+                          const next = !Boolean(chargeModal.isDeadDebt);
+                          if (!confirmToggleDeadDebt("cobrança", Boolean(chargeModal.isDeadDebt))) {
+                            return;
+                          }
+                          toggleChargeDeadDebtMutation.mutate({
+                            chargeId: chargeModal._id,
+                            isDeadDebt: next,
+                          });
+                        }}
+                      >
+                        {toggleChargeDeadDebtMutation.isPending
+                          ? "Salvando…"
+                          : chargeModal.isDeadDebt
+                            ? "Reativar no dia a dia"
+                            : "Dívida morta"}
                       </button>
                     ) : null}
                     {!chargeModalViewOnly ? (

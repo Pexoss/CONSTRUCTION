@@ -174,6 +174,7 @@ class CustomerService {
     filters: {
       search?: string;
       isBlocked?: boolean;
+      isDeadDebt?: boolean;
       page?: number;
       limit?: number;
     } = {},
@@ -187,6 +188,9 @@ class CustomerService {
 
     if (filters.isBlocked !== undefined) {
       query.isBlocked = filters.isBlocked;
+    }
+    if (filters.isDeadDebt !== undefined) {
+      query.isDeadDebt = filters.isDeadDebt;
     }
 
     const searchTerm =
@@ -312,6 +316,11 @@ class CustomerService {
     if (typeof data.isBlocked === "boolean") {
       $set.isBlocked = data.isBlocked;
     }
+    if (typeof data.isDeadDebt === "boolean") {
+      $set.isDeadDebt = data.isDeadDebt;
+      if (data.isDeadDebt) $set.deadDebtAt = new Date();
+      else $unset.deadDebtAt = 1;
+    }
 
     if (Array.isArray(data.responsibles)) {
       $set.responsibles = sanitizeResponsiblesForSave(data.responsibles);
@@ -370,6 +379,30 @@ class CustomerService {
     customer.isBlocked = isBlocked;
     if (blockReason) {
       customer.blockReason = blockReason;
+    }
+    await customer.save();
+
+    return customer;
+  }
+
+  /**
+   * Marca / desmarca dívida morta (some do dia a dia financeiro, cliente ainda aluga com alerta).
+   */
+  async toggleDeadDebtCustomer(
+    companyId: string,
+    customerId: string,
+    isDeadDebt: boolean,
+  ): Promise<ICustomer | null> {
+    const customer = await Customer.findOne({ _id: customerId, companyId });
+
+    if (!customer) {
+      throw new Error("Customer not found");
+    }
+
+    customer.isDeadDebt = isDeadDebt;
+    customer.deadDebtAt = isDeadDebt ? new Date() : undefined;
+    if (!isDeadDebt) {
+      customer.deadDebtNote = undefined;
     }
     await customer.save();
 
@@ -730,14 +763,17 @@ class CustomerService {
     companyId: string,
     customerId: string,
   ): Promise<{
+    isDeadDebt: boolean;
     overdueCharges: { count: number; totalOutstanding: number };
     overdueBillingsWithoutCharge: { count: number; totalOutstanding: number };
   }> {
     const companyOid = new mongoose.Types.ObjectId(companyId);
     const cid = new mongoose.Types.ObjectId(customerId);
 
-    const exists = await Customer.exists({ _id: cid, companyId: companyOid });
-    if (!exists) {
+    const customer = await Customer.findOne({ _id: cid, companyId: companyOid })
+      .select("isDeadDebt")
+      .lean();
+    if (!customer) {
       throw new Error("Customer not found");
     }
 
@@ -841,7 +877,23 @@ class CustomerService {
 
     const round2 = (n: number) => Math.round(n * 100) / 100;
 
+    const [deadBilling, deadCharge] = await Promise.all([
+      Billing.exists({
+        companyId: companyOid,
+        customerId: cid,
+        isDeadDebt: true,
+        status: { $nin: ["paid", "cancelled"] },
+      }),
+      Charge.exists({
+        companyId: companyOid,
+        customerId: cid,
+        isDeadDebt: true,
+        status: { $nin: ["paid", "cancelled"] },
+      }),
+    ]);
+
     return {
+      isDeadDebt: Boolean(customer.isDeadDebt || deadBilling || deadCharge),
       overdueCharges: {
         count: overdueChargesCount,
         totalOutstanding: round2(overdueChargesTotal),

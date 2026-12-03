@@ -142,6 +142,27 @@ class ChargeController {
       next(error);
     }
   }
+
+  async toggleDeadDebt(req: Request, res: Response, next: NextFunction) {
+    try {
+      const companyId = req.companyId!;
+      const isDeadDebt = req.body?.isDeadDebt;
+      if (typeof isDeadDebt !== "boolean") {
+        res.status(400).json({ success: false, message: "isDeadDebt must be a boolean" });
+        return;
+      }
+      const charge = await chargeService.toggleDeadDebt(companyId, req.params.id, isDeadDebt);
+      res.json({
+        success: true,
+        data: charge,
+        message: isDeadDebt
+          ? "Cobrança marcada como dívida morta"
+          : "Cobrança reativada no dia a dia",
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
 }
 
 export const chargeController = new ChargeController();

@@ -4,6 +4,12 @@ import { FinancialPaymentEntry, FinancialStage } from "./financial.types";
 import { Charge } from "../charges/charge.model";
 import { Invoice } from "../invoices/invoice.model";
 import { mergeInvoiceIssuerFilter } from "../invoices/invoiceIssuerQuery.util";
+import {
+  applyDeadDebtCustomerFilter,
+  deadDebtCustomerIds,
+  parseDeadDebtMode,
+  type DeadDebtMode,
+} from "../../shared/utils/dead-debt-customers.util";
 
 class FinancialService {
   async moveBillingStage(billingId: mongoose.Types.ObjectId | string, stage: FinancialStage) {
@@ -159,6 +165,7 @@ class FinancialService {
       startDate?: Date;
       endDate?: Date;
       billingIssuerId?: string;
+      deadDebt?: DeadDebtMode | string;
     },
   ) {
     const billingQuery: any = { companyId };
@@ -171,16 +178,25 @@ class FinancialService {
     }
 
     const invoiceQuery: Record<string, unknown> = { companyId };
+    if (filters.customerId) invoiceQuery.customerId = filters.customerId;
     mergeInvoiceIssuerFilter(invoiceQuery, filters.billingIssuerId);
+
+    const deadDebtMode = parseDeadDebtMode(filters.deadDebt);
+    const deadIds = await deadDebtCustomerIds(companyId);
+    applyDeadDebtCustomerFilter(billingQuery, deadDebtMode, deadIds);
+    const chargeQuery: Record<string, unknown> = { companyId };
+    if (filters.customerId) chargeQuery.customerId = filters.customerId;
+    applyDeadDebtCustomerFilter(chargeQuery, deadDebtMode, deadIds);
+    applyDeadDebtCustomerFilter(invoiceQuery, deadDebtMode, deadIds);
 
     const [billings, charges, invoices] = await Promise.all([
       Billing.find(billingQuery)
-        .populate("customerId", "name phone responsibles")
+        .populate("customerId", "name phone responsibles isDeadDebt")
         .populate("items.itemId", "name")
         .populate("rentalId", "workAddress rentalNumber")
         .sort({ billingDate: -1 }),
-      Charge.find({ companyId })
-        .populate("customerId", "name phone responsibles")
+      Charge.find(chargeQuery)
+        .populate("customerId", "name phone responsibles isDeadDebt")
         .populate({
           path: "billingIds",
           populate: [
@@ -194,7 +210,7 @@ class FinancialService {
         })
         .sort({ createdAt: -1 }),
       Invoice.find(invoiceQuery)
-        .populate("customerId", "name phone responsibles")
+        .populate("customerId", "name phone responsibles isDeadDebt")
         .populate({
           path: "billingIds",
           populate: [
@@ -217,10 +233,16 @@ class FinancialService {
   }
 
   async getDashboard(companyId: string) {
+    const hideDead: Record<string, unknown> = { companyId };
+    applyDeadDebtCustomerFilter(
+      hideDead,
+      "hide",
+      await deadDebtCustomerIds(companyId),
+    );
     const [billings, charges, invoices] = await Promise.all([
-      Billing.find({ companyId }).populate("customerId").populate("items.itemId"),
-      Charge.find({ companyId }).populate("customerId"),
-      Invoice.find({ companyId }),
+      Billing.find(hideDead).populate("customerId").populate("items.itemId"),
+      Charge.find(hideDead).populate("customerId"),
+      Invoice.find(hideDead),
     ]);
 
     const byCustomer = new Map<string, { customerName: string; pending: number; overdue: number; paid: number }>();

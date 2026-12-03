@@ -70,6 +70,12 @@ export class CustomerController {
             : req.query.isBlocked === "false"
               ? false
               : undefined,
+        isDeadDebt:
+          req.query.isDeadDebt === "true"
+            ? true
+            : req.query.isDeadDebt === "false"
+              ? false
+              : undefined,
         page: req.query.page ? parseInt(req.query.page as string) : 1,
         limit: req.query.limit ? parseInt(req.query.limit as string) : 20,
       };
@@ -270,6 +276,54 @@ export class CustomerController {
       res.json({
         success: true,
         message: `Customer ${isBlocked ? "blocked" : "unblocked"} successfully`,
+        data: customer,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Marcar / desmarcar dívida morta
+   * PATCH /api/customers/:id/dead-debt
+   */
+  async toggleDeadDebtCustomer(
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> {
+    try {
+      const companyId = req.companyId!;
+      const customerId = req.params.id;
+      const { isDeadDebt } = req.body;
+
+      if (typeof isDeadDebt !== "boolean") {
+        res.status(400).json({
+          success: false,
+          message: "isDeadDebt must be a boolean",
+        });
+        return;
+      }
+
+      const customer = await customerService.toggleDeadDebtCustomer(
+        companyId,
+        customerId,
+        isDeadDebt,
+      );
+
+      if (!customer) {
+        res.status(404).json({
+          success: false,
+          message: "Customer not found",
+        });
+        return;
+      }
+
+      res.json({
+        success: true,
+        message: isDeadDebt
+          ? "Cliente marcado como dívida morta"
+          : "Marca de dívida morta removida",
         data: customer,
       });
     } catch (error) {

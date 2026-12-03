@@ -25,6 +25,9 @@ export interface ICharge extends Document {
   payments: IChargePayment[];
   notes?: string;
   createdBy: mongoose.Types.ObjectId;
+  isDeadDebt?: boolean;
+  deadDebtAt?: Date;
+  deadDebtNote?: string;
   createdAt?: Date;
   updatedAt?: Date;
 }

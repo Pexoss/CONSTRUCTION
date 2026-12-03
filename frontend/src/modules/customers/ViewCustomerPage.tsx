@@ -51,6 +51,22 @@ const ViewCustomerPage: React.FC = () => {
     if (data?.data) setCustomer(data.data);
   }, [data]);
 
+  const toggleDeadDebtMutation = useMutation({
+    mutationFn: (isDeadDebt: boolean) =>
+      customerService.toggleDeadDebtCustomer(id!, isDeadDebt),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ["customer", id] });
+      queryClient.invalidateQueries({ queryKey: ["customers"] });
+      queryClient.invalidateQueries({ queryKey: ["financial-board"] });
+      queryClient.invalidateQueries({ queryKey: ["billings"] });
+      if (res.data) setCustomer(res.data);
+      toast.success(res.message || "Atualizado");
+    },
+    onError: () => {
+      toast.error("Não foi possível atualizar a dívida morta");
+    },
+  });
+
   const deleteMutation = useMutation({
     mutationFn: (id: string) => customerService.deleteCustomer(id),
     onSuccess: () => {
@@ -199,6 +215,21 @@ const ViewCustomerPage: React.FC = () => {
             </Link>
           </div>
 
+          {customer.isDeadDebt ? (
+            <div
+              role="alert"
+              className="mb-6 rounded-lg border-2 border-red-600 bg-red-50 dark:bg-red-950/50 px-4 py-3 text-sm text-red-900 dark:text-red-100"
+            >
+              <p className="font-extrabold uppercase tracking-wide">
+                Dívida morta
+              </p>
+              <p className="mt-1">
+                Este cliente está fora das listas do dia a dia. Use o filtro
+                Dívidas mortas no financeiro para baixa ou nova cobrança.
+              </p>
+            </div>
+          ) : null}
+
           {/* Cabeçalho da Página */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
             <div>
@@ -211,6 +242,27 @@ const ViewCustomerPage: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-3">
+              <button
+                type="button"
+                disabled={toggleDeadDebtMutation.isPending}
+                onClick={() => {
+                  const next = !customer.isDeadDebt;
+                  const ok = window.confirm(
+                    next
+                      ? "Marcar este cliente como dívida morta? Cobranças e fechamentos saem das listas do dia a dia."
+                      : "Tirar a marca de dívida morta? Os lançamentos voltam ao dia a dia.",
+                  );
+                  if (!ok) return;
+                  toggleDeadDebtMutation.mutate(next);
+                }}
+                className={`inline-flex items-center justify-center px-4 py-2.5 rounded-lg text-sm font-medium border ${
+                  customer.isDeadDebt
+                    ? "border-amber-500 bg-amber-50 text-amber-900 dark:bg-amber-950/50 dark:text-amber-100"
+                    : "border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200"
+                }`}
+              >
+                {customer.isDeadDebt ? "Reativar no dia a dia" : "Dívida morta"}
+              </button>
               <Link
                 to={`/customers/${customer._id}/edit`}
                 className="inline-flex items-center justify-center px-4 py-2.5 bg-gray-900 dark:bg-gray-700 hover:bg-gray-800 dark:hover:bg-gray-600 text-white rounded-lg text-sm font-medium shadow-sm hover:shadow transition-all duration-200 gap-2"

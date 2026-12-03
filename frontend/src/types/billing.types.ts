@@ -57,6 +57,8 @@ export interface Billing {
   paymentDate?: string;
   paymentMethod?: string;
   notes?: string;
+  isDeadDebt?: boolean;
+  deadDebtAt?: string;
 }
 
 export interface BillingFilters {
@@ -66,6 +68,7 @@ export interface BillingFilters {
   startDate?: string;
   endDate?: string;
   onlyOverdue?: boolean;
+  deadDebt?: "only" | "all" | "hide";
   page?: number;
   limit?: number;
 }

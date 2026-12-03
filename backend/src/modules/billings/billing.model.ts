@@ -284,6 +284,13 @@ const BillingSchema = new Schema<IBilling>(
     paymentDate: Date,
     paymentMethod: String,
     notes: String,
+    isDeadDebt: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    deadDebtAt: Date,
+    deadDebtNote: String,
   },
   {
     timestamps: true,
@@ -295,6 +302,7 @@ BillingSchema.index({ companyId: 1, rentalId: 1 });
 BillingSchema.index({ companyId: 1, customerId: 1 });
 BillingSchema.index({ companyId: 1, status: 1 });
 BillingSchema.index({ companyId: 1, billingDate: 1 });
+BillingSchema.index({ companyId: 1, isDeadDebt: 1 });
 // billingNumber index is automatically created by unique: true
 
 const assignBillingNumber = async (doc: any) => {

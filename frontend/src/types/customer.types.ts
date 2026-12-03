@@ -59,6 +59,9 @@ export interface Customer {
   notes?: string;
   isBlocked: boolean;
   blockReason?: string;
+  isDeadDebt?: boolean;
+  deadDebtAt?: string;
+  deadDebtNote?: string;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -77,6 +80,7 @@ export interface CreateCustomerData {
 export interface CustomerFilters {
   search?: string;
   isBlocked?: boolean;
+  isDeadDebt?: boolean;
   page?: number;
   limit?: number;
 }

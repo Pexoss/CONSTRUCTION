@@ -400,13 +400,16 @@ const RentalDetailPage: React.FC = () => {
     }
     if (raw.startsWith("/finance")) return raw;
     if (raw === "/rentals" || raw.startsWith("/rentals?")) return raw;
+    if (raw === "/billings" || raw.startsWith("/billings?")) return raw;
     return null;
   })();
   const rentalListBackTo = returnToFromOrigin || "/rentals";
   const rentalDetailBackTo = returnToFromOrigin || "/dashboard";
   const backLinkLabel = returnToFromOrigin?.startsWith("/finance")
     ? "Voltar ao financeiro"
-    : "Voltar para Aluguéis";
+    : returnToFromOrigin?.startsWith("/billings")
+      ? "Voltar aos vencimentos"
+      : "Voltar para Aluguéis";
   const queryClient = useQueryClient();
   // const [showStatusModal, setShowStatusModal] = useState(false);
   const [showExtendModal] = useState(false);
@@ -745,6 +748,27 @@ const RentalDetailPage: React.FC = () => {
     },
   });
 
+  const toggleBillingDeadDebtMutation = useMutation({
+    mutationFn: ({ billingId, isDeadDebt }: { billingId: string; isDeadDebt: boolean }) =>
+      billingService.toggleDeadDebt(billingId, isDeadDebt),
+    onSuccess: (_data, variables) => {
+      toast.success(
+        variables.isDeadDebt
+          ? "Fechamento marcado como dívida morta. Some do financeiro do dia a dia; use Dívidas mortas para achar."
+          : "Fechamento reativado no dia a dia.",
+      );
+      queryClient.invalidateQueries({ queryKey: ["rental-billings", id] });
+      queryClient.invalidateQueries({ queryKey: ["billings"] });
+      queryClient.invalidateQueries({ queryKey: ["financial-board"] });
+    },
+    onError: (err: unknown) => {
+      const message =
+        (err as { response?: { data?: { message?: string } } })?.response
+          ?.data?.message || "Falha ao atualizar dívida morta.";
+      toast.error(message);
+    },
+  });
+
   const { data: billingsData, isLoading: billingsLoading } = useQuery<RentalBillingsResult>({
     queryKey: ["rental-billings", id],
     queryFn: () => billingService.getBillings({ rentalId: id!, limit: 200 }),
@@ -757,6 +781,13 @@ const RentalDetailPage: React.FC = () => {
   );
 
   const rentalDoc = data?.data;
+
+  useEffect(() => {
+    if (location.hash !== "#fechamentos" || !rentalDoc) return;
+    const el = document.getElementById("fechamentos");
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [location.hash, rentalDoc]);
 
   useEffect(() => {
     if (!id || !rentalDoc) return;
@@ -3538,7 +3569,7 @@ const RentalDetailPage: React.FC = () => {
   }
 
   return (
-    <Layout title="Detalhes do Aluguel" backTo={rentalDetailBackTo}>
+    <Layout title="Detalhes do Aluguel" backTo={rentalDetailBackTo} backLabel={backLinkLabel}>
       {showSuccessToast && (
         <SuccessToast
           onClose={() => setShowSuccessToast(false)}
@@ -4500,7 +4531,10 @@ const RentalDetailPage: React.FC = () => {
               )}
             </div>
 
-            <div className="lg:col-span-3 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm p-6">
+            <div
+              id="fechamentos"
+              className="lg:col-span-3 bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm p-6 scroll-mt-20"
+            >
               <div className="flex items-center mb-4">
                 <div className="p-2 bg-gray-100 dark:bg-gray-700 rounded-lg mr-3">
                   <svg
@@ -4701,20 +4735,42 @@ const RentalDetailPage: React.FC = () => {
                               {canManageFinancial(user?.role) &&
                               billing.status !== "paid" &&
                               billing.status !== "cancelled" ? (
-                                <button
-                                  type="button"
-                                  disabled={cancelBillingMutation.isPending}
-                                  onClick={() => {
-                                    const ok = window.confirm(
-                                      "Cancelar este fechamento? Ele sai da cobrança em aberto. Depois você pode gerar um novo em “Atualizar fechamentos”.",
-                                    );
-                                    if (!ok) return;
-                                    cancelBillingMutation.mutate(billing._id);
-                                  }}
-                                  className="text-xs text-red-600 dark:text-red-400 hover:underline disabled:opacity-50"
-                                >
-                                  Cancelar fechamento
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={toggleBillingDeadDebtMutation.isPending}
+                                    onClick={() => {
+                                      const next = !Boolean(billing.isDeadDebt);
+                                      const ok = billing.isDeadDebt
+                                        ? window.confirm("Reativar este fechamento no dia a dia?")
+                                        : window.confirm(
+                                            "Marcar este fechamento como dívida morta?\n\nEle some das listas do financeiro do dia a dia. Para baixar ou tentar cobrar de novo, use Dívidas mortas.",
+                                          );
+                                      if (!ok) return;
+                                      toggleBillingDeadDebtMutation.mutate({
+                                        billingId: billing._id,
+                                        isDeadDebt: next,
+                                      });
+                                    }}
+                                    className="text-xs text-amber-800 dark:text-amber-200 hover:underline disabled:opacity-50"
+                                  >
+                                    {billing.isDeadDebt ? "Reativar dívida" : "Dívida morta"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={cancelBillingMutation.isPending}
+                                    onClick={() => {
+                                      const ok = window.confirm(
+                                        "Cancelar este fechamento? Ele sai da cobrança em aberto. Depois você pode gerar um novo em “Atualizar fechamentos”.",
+                                      );
+                                      if (!ok) return;
+                                      cancelBillingMutation.mutate(billing._id);
+                                    }}
+                                    className="text-xs text-red-600 dark:text-red-400 hover:underline disabled:opacity-50"
+                                  >
+                                    Cancelar fechamento
+                                  </button>
+                                </>
                               ) : null}
                             </div>
                           </td>

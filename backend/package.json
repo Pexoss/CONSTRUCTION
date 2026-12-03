@@ -15,7 +15,8 @@
     "migrate:financial:from-rentals": "ts-node scripts/migrate-rentals-to-financial.ts",
     "audit:financial:migration": "ts-node scripts/audit-financial-migration.ts",
     "audit:system:consistency": "ts-node scripts/audit-system-consistency.ts",
-    "merge:duplicate-customers": "ts-node scripts/merge-duplicate-customers.ts"
+    "merge:duplicate-customers": "ts-node scripts/merge-duplicate-customers.ts",
+    "seed:test-login": "ts-node scripts/seed-test-login.ts"
   },
   "keywords": [],
   "author": "",

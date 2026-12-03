@@ -19,6 +19,12 @@ import {
   sortedTableRows,
   toggleColumnSort,
 } from "../../utils/tableSort";
+import { toast } from "react-toastify";
+
+const DEAD_DEBT_MARK_CONFIRM =
+  "Marcar este cliente como dívida morta?\n\nCobranças e fechamentos dele saem das listas do dia a dia. Você continua vendo em Clientes e no filtro Dívidas mortas do financeiro, para baixa ou nova tentativa de cobrança.";
+const DEAD_DEBT_UNMARK_CONFIRM =
+  "Tirar a marca de dívida morta? Os lançamentos voltam a aparecer nas listas do dia a dia.";
 
 type CustomerSortKey = "name" | "document" | "contact" | "status";
 
@@ -54,6 +60,33 @@ const CustomersPage: React.FC = () => {
     },
   });
 
+  const toggleDeadDebtMutation = useMutation({
+    mutationFn: ({ id, isDeadDebt }: { id: string; isDeadDebt: boolean }) =>
+      customerService.toggleDeadDebtCustomer(id, isDeadDebt),
+    onSuccess: (_data, variables) => {
+      queryClient.invalidateQueries({ queryKey: ["customers"] });
+      queryClient.invalidateQueries({ queryKey: ["financial-board"] });
+      queryClient.invalidateQueries({ queryKey: ["billings"] });
+      toast.success(
+        variables.isDeadDebt
+          ? "Cliente marcado como dívida morta"
+          : "Marca de dívida morta removida",
+      );
+    },
+    onError: () => {
+      toast.error("Não foi possível atualizar a dívida morta");
+    },
+  });
+
+  const confirmToggleDeadDebt = (customer: Customer) => {
+    const next = !customer.isDeadDebt;
+    const ok = window.confirm(
+      next ? DEAD_DEBT_MARK_CONFIRM : DEAD_DEBT_UNMARK_CONFIRM,
+    );
+    if (!ok) return;
+    toggleDeadDebtMutation.mutate({ id: customer._id, isDeadDebt: next });
+  };
+
   useEffect(() => {
     const trimmed = searchTerm.trim();
     const timeoutId = window.setTimeout(() => {
@@ -83,7 +116,7 @@ const CustomersPage: React.FC = () => {
         document: (c) => String(c.cpfCnpj || "").replace(/\D/g, ""),
         contact: (c) =>
           `${String(c.email || "").toLowerCase()}|${String(c.phone || "")}`,
-        status: (c) => (c.isBlocked ? 1 : 0),
+        status: (c) => (c.isDeadDebt ? 2 : c.isBlocked ? 1 : 0),
       }),
     [customers, customerSort],
   );
@@ -262,6 +295,47 @@ const CustomersPage: React.FC = () => {
                   Apenas bloqueados
                 </span>
               </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <div className="relative">
+                  <input
+                    type="checkbox"
+                    checked={filters.isDeadDebt === true}
+                    onChange={(e) =>
+                      handleFilterChange(
+                        "isDeadDebt",
+                        e.target.checked ? true : undefined,
+                      )
+                    }
+                    className="sr-only"
+                  />
+                  <div
+                    className={`w-4 h-4 border rounded transition-colors ${
+                      filters.isDeadDebt === true
+                        ? "bg-amber-600 border-amber-600"
+                        : "border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800"
+                    }`}
+                  >
+                    {filters.isDeadDebt === true && (
+                      <svg
+                        className="w-3 h-3 mx-auto my-0.5 text-white"
+                        fill="none"
+                        stroke="currentColor"
+                        viewBox="0 0 24 24"
+                        strokeWidth="3"
+                      >
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          d="M5 13l4 4L19 7"
+                        />
+                      </svg>
+                    )}
+                  </div>
+                </div>
+                <span className="text-sm text-gray-700 dark:text-gray-300">
+                  Dívida morta
+                </span>
+              </label>
             </div>
           </div>
         </div>
@@ -359,7 +433,13 @@ const CustomersPage: React.FC = () => {
                           onDoubleClick={() =>
                             navigate(`/customers/${customer._id}/edit`)
                           }
-                          className={`cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors ${customer.isBlocked ? "bg-red-50/50 dark:bg-red-900/10" : ""}`}
+                          className={`cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors ${
+                            customer.isDeadDebt
+                              ? "bg-amber-50/70 dark:bg-amber-950/20"
+                              : customer.isBlocked
+                                ? "bg-red-50/50 dark:bg-red-900/10"
+                                : ""
+                          }`}
                         >
                           <td className="px-6 py-4 whitespace-nowrap">
                             <div className="flex items-center">
@@ -395,12 +475,18 @@ const CustomersPage: React.FC = () => {
                           <td className="px-6 py-4 whitespace-nowrap">
                             <span
                               className={`px-2.5 py-1 inline-flex text-xs leading-5 font-medium rounded-full border ${
-                                customer.isBlocked
-                                  ? "bg-red-100 dark:bg-red-900/30 text-red-800 dark:text-red-300 border-red-200 dark:border-red-800/50"
-                                  : "bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-gray-300 border-gray-300 dark:border-gray-600"
+                                customer.isDeadDebt
+                                  ? "bg-amber-100 dark:bg-amber-900/40 text-amber-900 dark:text-amber-200 border-amber-300 dark:border-amber-700"
+                                  : customer.isBlocked
+                                    ? "bg-red-100 dark:bg-red-900/30 text-red-800 dark:text-red-300 border-red-200 dark:border-red-800/50"
+                                    : "bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-gray-300 border-gray-300 dark:border-gray-600"
                               }`}
                             >
-                              {customer.isBlocked ? "Bloqueado" : "Ativo"}
+                              {customer.isDeadDebt
+                                ? "Dívida morta"
+                                : customer.isBlocked
+                                  ? "Bloqueado"
+                                  : "Ativo"}
                             </span>
                           </td>
                           <td
@@ -451,6 +537,22 @@ const CustomersPage: React.FC = () => {
                                   />
                                 </svg>
                               </Link>
+                              <button
+                                type="button"
+                                onClick={() => confirmToggleDeadDebt(customer)}
+                                className={`px-2 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                                  customer.isDeadDebt
+                                    ? "border-amber-400 text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40"
+                                    : "border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700"
+                                }`}
+                                title={
+                                  customer.isDeadDebt
+                                    ? "Tirar dívida morta"
+                                    : "Marcar dívida morta"
+                                }
+                              >
+                                {customer.isDeadDebt ? "Reativar" : "Dívida morta"}
+                              </button>
                               <button
                                 onClick={() =>
                                   toggleBlockMutation.mutate({
@@ -516,7 +618,13 @@ const CustomersPage: React.FC = () => {
                       onDoubleClick={() =>
                         navigate(`/customers/${customer._id}/edit`)
                       }
-                      className={`p-4 cursor-pointer ${customer.isBlocked ? "bg-red-50/50 dark:bg-red-900/10" : ""}`}
+                      className={`p-4 cursor-pointer ${
+                        customer.isDeadDebt
+                          ? "bg-amber-50/70 dark:bg-amber-950/20"
+                          : customer.isBlocked
+                            ? "bg-red-50/50 dark:bg-red-900/10"
+                            : ""
+                      }`}
                     >
                       <div className="flex items-start justify-between mb-3">
                         <div className="flex items-center gap-3">
@@ -536,12 +644,18 @@ const CustomersPage: React.FC = () => {
                         </div>
                         <span
                           className={`px-2.5 py-1 inline-flex text-xs leading-5 font-medium rounded-full border ${
-                            customer.isBlocked
-                              ? "bg-red-100 dark:bg-red-900/30 text-red-800 dark:text-red-300 border-red-200 dark:border-red-800/50"
-                              : "bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-gray-300 border-gray-300 dark:border-gray-600"
+                            customer.isDeadDebt
+                              ? "bg-amber-100 dark:bg-amber-900/40 text-amber-900 dark:text-amber-200 border-amber-300 dark:border-amber-700"
+                              : customer.isBlocked
+                                ? "bg-red-100 dark:bg-red-900/30 text-red-800 dark:text-red-300 border-red-200 dark:border-red-800/50"
+                                : "bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-gray-300 border-gray-300 dark:border-gray-600"
                           }`}
                         >
-                          {customer.isBlocked ? "Bloqueado" : "Ativo"}
+                          {customer.isDeadDebt
+                            ? "Dívida morta"
+                            : customer.isBlocked
+                              ? "Bloqueado"
+                              : "Ativo"}
                         </span>
                       </div>
 
@@ -631,6 +745,17 @@ const CustomersPage: React.FC = () => {
                             />
                           </svg>
                         </Link>
+                        <button
+                          type="button"
+                          onClick={() => confirmToggleDeadDebt(customer)}
+                          className={`px-2 py-1.5 rounded-lg text-xs font-medium border ${
+                            customer.isDeadDebt
+                              ? "border-amber-400 text-amber-800 dark:text-amber-200"
+                              : "border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300"
+                          }`}
+                        >
+                          {customer.isDeadDebt ? "Reativar" : "Dívida morta"}
+                        </button>
                         <button
                           onClick={() =>
                             toggleBlockMutation.mutate({

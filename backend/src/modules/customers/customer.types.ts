@@ -70,6 +70,10 @@ export interface ICustomer extends Document {
   notes?: string;
   isBlocked: boolean;
   blockReason?: string; // NOVO: motivo do bloqueio
+  /** Cobranças antigas fora do dia a dia; cliente ainda pode alugar com alerta. */
+  isDeadDebt: boolean;
+  deadDebtAt?: Date;
+  deadDebtNote?: string;
   createdAt?: Date;
   updatedAt?: Date;
 }

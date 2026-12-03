@@ -29,5 +29,10 @@ router.post(
   chargeController.cancel.bind(chargeController),
 );
 router.put("/charges/:id", requireFinancialManager, chargeController.update.bind(chargeController));
+router.post(
+  "/charges/:id/dead-debt",
+  requireFinancialManager,
+  chargeController.toggleDeadDebt.bind(chargeController),
+);
 
 export default router;

@@ -40,6 +40,13 @@ export const chargeService = {
     const response = await api.post<{ success: boolean; data: any }>(`/charges/${chargeId}/cancel`);
     return response.data;
   },
+  toggleDeadDebt: async (chargeId: string, isDeadDebt: boolean) => {
+    const response = await api.post<{ success: boolean; data: any; message?: string }>(
+      `/charges/${chargeId}/dead-debt`,
+      { isDeadDebt },
+    );
+    return response.data;
+  },
   update: async (
     chargeId: string,
     payload: { dueDate?: string; notes?: string; total?: number; billingIds?: string[] }

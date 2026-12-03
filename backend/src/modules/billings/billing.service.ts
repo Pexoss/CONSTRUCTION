@@ -20,6 +20,13 @@ import {
   sortBillingRowsFreteLastStable,
 } from '../../shared/utils/billing-display-order.util';
 import { formatCurrencyBr } from '../../shared/utils/money-display.util';
+import {
+  applyDeadDebtCustomerFilter,
+  deadDebtCustomerIds,
+  parseDeadDebtMode,
+  syncChargeDeadDebtFromBillings,
+  type DeadDebtMode,
+} from '../../shared/utils/dead-debt-customers.util';
 
 export function resolveBillingTotal(calculation: {
   subtotal: number;
@@ -1650,6 +1657,7 @@ class BillingService {
       startDate?: Date;
       endDate?: Date;
       onlyOverdue?: boolean;
+      deadDebt?: DeadDebtMode | string;
       page?: number;
       limit?: number;
     } = {}
@@ -1688,6 +1696,12 @@ class BillingService {
     const page = filters.page || 1;
     const limit = filters.limit || 10;
     const skip = (page - 1) * limit;
+
+    const deadDebtMode = parseDeadDebtMode(filters.deadDebt);
+    if (!filters.rentalId) {
+      const deadIds = await deadDebtCustomerIds(companyId);
+      applyDeadDebtCustomerFilter(query, deadDebtMode, deadIds);
+    }
 
     const [billings, total] = await Promise.all([
       Billing.find(query)
@@ -1908,7 +1922,12 @@ class BillingService {
     horizonEnd.setDate(horizonEnd.getDate() + Math.max(1, horizonDays));
     horizonEnd.setHours(23, 59, 59, 999);
 
-    const open = { companyId, status: { $nin: ['paid', 'cancelled'] } };
+    const open: Record<string, unknown> = {
+      companyId,
+      status: { $nin: ['paid', 'cancelled'] },
+    };
+    const deadIds = await deadDebtCustomerIds(companyId);
+    applyDeadDebtCustomerFilter(open, "hide", deadIds);
 
     const [overdue, dueWithinHorizon] = await Promise.all([
       Billing.countDocuments({
@@ -1926,6 +1945,28 @@ class BillingService {
       dueWithinHorizon,
       total: overdue + dueWithinHorizon,
     };
+  }
+
+  async toggleDeadDebt(
+    companyId: string,
+    billingId: string,
+    isDeadDebt: boolean,
+  ): Promise<IBilling> {
+    const billing = await Billing.findOne({ _id: billingId, companyId });
+    if (!billing) throw new Error("Fechamento não encontrado");
+    if (billing.status === "paid") {
+      throw new Error("Não é possível marcar fechamento pago como dívida morta");
+    }
+    if (billing.status === "cancelled") {
+      throw new Error("Não é possível marcar fechamento cancelado como dívida morta");
+    }
+
+    billing.isDeadDebt = isDeadDebt;
+    billing.deadDebtAt = isDeadDebt ? new Date() : undefined;
+    if (!isDeadDebt) billing.deadDebtNote = undefined;
+    await billing.save();
+    await syncChargeDeadDebtFromBillings(companyId, billing.chargeId);
+    return billing;
   }
 
   /**

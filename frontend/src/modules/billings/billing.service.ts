@@ -97,6 +97,13 @@ export const billingService = {
     const response = await api.post<{ success: boolean; data: Billing }>(`/billings/${id}/cancel`);
     return response.data;
   },
+  toggleDeadDebt: async (id: string, isDeadDebt: boolean) => {
+    const response = await api.post<{ success: boolean; data: Billing; message?: string }>(
+      `/billings/${id}/dead-debt`,
+      { isDeadDebt },
+    );
+    return response.data;
+  },
   refreshBilling: async (id: string) => {
     const response = await api.post<{ success: boolean; data: Billing }>(`/billings/${id}/refresh`);
     return response.data;

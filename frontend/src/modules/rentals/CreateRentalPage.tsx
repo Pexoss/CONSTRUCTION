@@ -493,10 +493,14 @@ const CreateRentalPage: React.FC = () => {
   });
 
   const financialAlerts = financialAlertsQuery.data;
+  const isDeadDebtCustomer = Boolean(
+    financialAlerts?.isDeadDebt || selectedCustomerData?.isDeadDebt,
+  );
   const hasFinancialAlerts =
-    !!financialAlerts &&
-    (financialAlerts.overdueCharges.count > 0 ||
-      financialAlerts.overdueBillingsWithoutCharge.count > 0);
+    isDeadDebtCustomer ||
+    (!!financialAlerts &&
+      (financialAlerts.overdueCharges.count > 0 ||
+        financialAlerts.overdueBillingsWithoutCharge.count > 0));
 
   function normalizeDocument(value: string) {
     return value.replace(/\D/g, "");
@@ -1704,6 +1708,11 @@ const CreateRentalPage: React.FC = () => {
                           >
                             <div className="text-sm font-medium text-gray-900 dark:text-white">
                               {customer.name}
+                              {customer.isDeadDebt ? (
+                                <span className="ml-2 inline-flex items-center rounded px-1.5 py-0.5 text-2xs font-bold uppercase tracking-wide bg-red-600 text-white">
+                                  Dívida morta
+                                </span>
+                              ) : null}
                             </div>
                             {customer.cpfCnpj ? (
                               <div className="text-xs text-gray-500 dark:text-gray-400">
@@ -1745,10 +1754,27 @@ const CreateRentalPage: React.FC = () => {
                   </div>
                 </div>
                 {selectedCustomer && selectedCustomerData && (
-                  <div className="mt-4 p-3 bg-gray-50 dark:bg-gray-900/50 rounded-lg border border-gray-200 dark:border-gray-700">
-                    <p className="text-sm text-gray-700 dark:text-gray-300">
+                  <div
+                    className={`mt-4 p-3 rounded-lg border ${
+                      isDeadDebtCustomer
+                        ? "bg-red-100 dark:bg-red-950/60 border-red-600"
+                        : "bg-gray-50 dark:bg-gray-900/50 border-gray-200 dark:border-gray-700"
+                    }`}
+                  >
+                    <p
+                      className={`text-sm ${
+                        isDeadDebtCustomer
+                          ? "text-red-950 dark:text-red-100 font-semibold"
+                          : "text-gray-700 dark:text-gray-300"
+                      }`}
+                    >
                       <span className="font-medium">Cliente selecionado:</span>{" "}
                       {selectedCustomerData.name}
+                      {isDeadDebtCustomer ? (
+                        <span className="ml-2 inline-flex items-center rounded px-1.5 py-0.5 text-2xs font-extrabold uppercase tracking-wide bg-red-600 text-white">
+                          Dívida morta
+                        </span>
+                      ) : null}
                     </p>
                   </div>
                 )}
@@ -1851,15 +1877,36 @@ const CreateRentalPage: React.FC = () => {
                     Não foi possível carregar as pendências financeiras deste cliente.
                   </p>
                 )}
-                {selectedCustomer && selectedCustomerData && hasFinancialAlerts && financialAlerts && (
+                {selectedCustomer && selectedCustomerData && hasFinancialAlerts && (
                   <div
                     role="alert"
-                    className="mt-4 rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 px-4 py-3 text-sm text-red-800 dark:text-red-200"
+                    className={
+                      isDeadDebtCustomer
+                        ? "mt-4 rounded-lg border-2 border-red-600 bg-red-100 dark:bg-red-950/70 px-4 py-4 text-red-950 dark:text-red-100 shadow-md"
+                        : "mt-4 rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 px-4 py-3 text-sm text-red-800 dark:text-red-200"
+                    }
                   >
-                    <p className="font-semibold mb-2">
-                      Atenção: há pendências financeiras neste cliente
-                    </p>
-                    <ul className="list-disc list-inside space-y-1">
+                    {isDeadDebtCustomer ? (
+                      <p className="text-base font-extrabold uppercase tracking-wide mb-2">
+                        Alerta: cliente com dívida morta
+                      </p>
+                    ) : (
+                      <p className="font-semibold mb-2">
+                        Atenção: há pendências financeiras neste cliente
+                      </p>
+                    )}
+                    {isDeadDebtCustomer ? (
+                      <p className="text-sm font-medium mb-3">
+                        Este cliente foi marcado por dívidas antigas (itens já
+                        devolvidos e não pagos). Confirme se vale alugar de novo
+                        ou se deve regularizar o financeiro antes.
+                      </p>
+                    ) : null}
+                    {financialAlerts &&
+                    (financialAlerts.overdueCharges.count > 0 ||
+                      financialAlerts.overdueBillingsWithoutCharge.count >
+                        0) ? (
+                    <ul className="list-disc list-inside space-y-1 text-sm">
                       {financialAlerts.overdueCharges.count > 0 ? (
                         <li>
                           {financialAlerts.overdueCharges.count}{" "}
@@ -1887,9 +1934,16 @@ const CreateRentalPage: React.FC = () => {
                         </li>
                       ) : null}
                     </ul>
+                    ) : isDeadDebtCustomer ? (
+                      <p className="text-sm">
+                        Não há saldo em aberto listado agora, mas a marca de
+                        dívida morta continua ativa.
+                      </p>
+                    ) : null}
                     <p className="mt-2 text-xs opacity-90">
-                      Use essas informações para decidir se convém regularizar o financeiro antes
-                      de novos aluguéis.
+                      {isDeadDebtCustomer
+                        ? "Os lançamentos deste cliente ficam fora das listas do dia a dia. Use o filtro Dívidas mortas no financeiro para cobrar."
+                        : "Use essas informações para decidir se convém regularizar o financeiro antes de novos aluguéis."}
                     </p>
                   </div>
                 )}

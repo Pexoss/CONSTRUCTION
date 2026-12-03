@@ -58,6 +58,7 @@ const customerBaseSchema = z.object({
     .optional(),
   notes: z.string().optional(),
   isBlocked: z.boolean().optional(),
+  isDeadDebt: z.boolean().optional(),
 });
 
 export const createCustomerSchema = customerBaseSchema.superRefine(
@@ -84,6 +85,7 @@ export const updateCustomerSchema = z
     phone: z.union([z.string(), z.null()]).optional(),
     notes: z.union([z.string(), z.null()]).optional(),
     isBlocked: z.boolean().optional(),
+    isDeadDebt: z.boolean().optional(),
     validateDocument: z.boolean().optional(),
     responsibles: z.array(z.record(z.any())).optional(),
     addresses: z.array(z.record(z.any())).optional(),

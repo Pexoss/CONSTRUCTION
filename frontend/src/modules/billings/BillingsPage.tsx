@@ -1,10 +1,14 @@
 import React, { useMemo, useState } from "react";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Layout from "../../components/Layout";
 import Skeleton from "../../components/Skeleton";
 import { billingService } from "./billing.service";
 import { customerService } from "../customers/customer.service";
 import { Billing, BillingStatus } from "../../types/billing.types";
+import { features } from "../../config/features";
+import { useAuth } from "../../hooks/useAuth";
+import { canManageFinancial } from "../../utils/financialAccess";
 import { toast } from "react-toastify";
 import { billingStatusLabel } from "../../utils/statusLabels";
 import {
@@ -33,19 +37,79 @@ type BillSortKey =
   | "total"
   | "open";
 
+const BILLING_LIST_STATUSES: BillingStatus[] = [
+  "draft",
+  "pending_approval",
+  "approved",
+  "paid",
+  "cancelled",
+];
+
+function parseBillingStatusParam(value: string | null): BillingStatus | "" {
+  if (value && BILLING_LIST_STATUSES.includes(value as BillingStatus)) {
+    return value as BillingStatus;
+  }
+  return "";
+}
+
+function parseBillingPageParam(value: string | null): number {
+  const page = Number.parseInt(value || "1", 10);
+  return Number.isFinite(page) && page > 0 ? page : 1;
+}
+
+function entityId(value: unknown): string {
+  if (!value) return "";
+  if (typeof value === "string") return value;
+  if (typeof value === "object" && value !== null && "_id" in value) {
+    return String((value as { _id?: string })._id || "");
+  }
+  return "";
+}
+
+function fechamentoPathForBilling(billing: Billing): string {
+  const rentalId = entityId(billing.rentalId);
+  if (features.financialUnifiedModule) {
+    const params = new URLSearchParams();
+    params.set("semcobranca", "0");
+    params.set("billing", billing._id);
+    const customerId = entityId(billing.customerId);
+    if (customerId) params.set("customer", customerId);
+    return `/finance?${params.toString()}`;
+  }
+  return rentalId ? `/rentals/${rentalId}#fechamentos` : "/billings";
+}
+
 const BillingsPage: React.FC = () => {
   const queryClient = useQueryClient();
+  const location = useLocation();
+  const { user } = useAuth();
+  const canManageFinancialUser = canManageFinancial(user?.role);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const billingsReturnTo = `/billings${location.search}`;
 
-  const [status, setStatus] = useState<BillingStatus | "">("");
-  const [customerId, setCustomerId] = useState("");
+  const status = parseBillingStatusParam(searchParams.get("status"));
+  const customerId = searchParams.get("customer") || "";
+  const startDate = searchParams.get("start") || "";
+  const endDate = searchParams.get("end") || "";
+  const onlyOverdue = searchParams.get("overdue") === "1";
+  const deadDebtOnly = searchParams.get("divida") === "morta";
+  const page = parseBillingPageParam(searchParams.get("page"));
+  const limit = 20;
+
   const [billingCustomerSearch, setBillingCustomerSearch] = useState("");
   const [showBillingCustomerDropdown, setShowBillingCustomerDropdown] =
     useState(false);
-  const [startDate, setStartDate] = useState("");
-  const [endDate, setEndDate] = useState("");
-  const [onlyOverdue, setOnlyOverdue] = useState(false);
-  const [page, setPage] = useState(1);
-  const limit = 20;
+
+  const patchSearchParams = (patch: (next: URLSearchParams) => void) => {
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        patch(next);
+        return next;
+      },
+      { replace: true },
+    );
+  };
 
   const [tableSort, setTableSort] = useState<ColumnSort<BillSortKey> | null>({
     key: "period",
@@ -62,7 +126,7 @@ const BillingsPage: React.FC = () => {
   const { data, isLoading } = useQuery({
     queryKey: [
       "billings",
-      { status, customerId, startDate, endDate, onlyOverdue, page, limit },
+      { status, customerId, startDate, endDate, onlyOverdue, deadDebtOnly, page, limit },
     ],
     queryFn: () =>
       billingService.getBillings({
@@ -71,9 +135,26 @@ const BillingsPage: React.FC = () => {
         startDate: startDate || undefined,
         endDate: endDate || undefined,
         onlyOverdue,
+        deadDebt: deadDebtOnly ? "only" : undefined,
         page,
         limit,
       }),
+  });
+
+  const toggleDeadDebtMutation = useMutation({
+    mutationFn: ({ id, isDeadDebt }: { id: string; isDeadDebt: boolean }) =>
+      billingService.toggleDeadDebt(id, isDeadDebt),
+    onSuccess: (_data, variables) => {
+      toast.success(
+        variables.isDeadDebt
+          ? "Fechamento marcado como dívida morta. Encontre em Dívidas mortas."
+          : "Fechamento reativado no dia a dia.",
+      );
+      queryClient.invalidateQueries({ queryKey: ["billings"] });
+      queryClient.invalidateQueries({ queryKey: ["financial-board"] });
+    },
+    onError: (error: any) =>
+      toast.error(error?.response?.data?.message || "Falha ao atualizar dívida morta."),
   });
 
   const syncMissingMutation = useMutation({
@@ -152,17 +233,21 @@ const BillingsPage: React.FC = () => {
   }, [billingCustomerSearch, customerPickerOptions]);
 
   const selectBillingCustomerFilter = (id: string) => {
-    setCustomerId(id);
     setBillingCustomerSearch("");
     setShowBillingCustomerDropdown(false);
-    setPage(1);
+    patchSearchParams((next) => {
+      next.set("customer", id);
+      next.delete("page");
+    });
   };
 
   const clearBillingCustomerFilter = () => {
-    setCustomerId("");
     setBillingCustomerSearch("");
     setShowBillingCustomerDropdown(false);
-    setPage(1);
+    patchSearchParams((next) => {
+      next.delete("customer");
+      next.delete("page");
+    });
   };
 
   const handleWeekFilter = () => {
@@ -174,9 +259,11 @@ const BillingsPage: React.FC = () => {
     weekStart.setHours(0, 0, 0, 0);
     const weekEnd = new Date(weekStart);
     weekEnd.setDate(weekStart.getDate() + 6);
-    setStartDate(weekStart.toISOString().split("T")[0]);
-    setEndDate(weekEnd.toISOString().split("T")[0]);
-    setPage(1);
+    patchSearchParams((next) => {
+      next.set("start", weekStart.toISOString().split("T")[0]);
+      next.set("end", weekEnd.toISOString().split("T")[0]);
+      next.delete("page");
+    });
   };
 
   const formatDate = (dateString?: string) => {
@@ -221,6 +308,9 @@ const BillingsPage: React.FC = () => {
   };
 
   const billingRowClasses = (billing: Billing): string => {
+    if (billing.isDeadDebt) {
+      return "bg-amber-50 hover:bg-amber-100/80 dark:bg-amber-950/35 dark:hover:bg-amber-950/45";
+    }
     if (billing.status === "paid") {
       return "bg-green-50 hover:bg-green-100/80 dark:bg-green-950/35 dark:hover:bg-green-950/45";
     }
@@ -279,6 +369,15 @@ const BillingsPage: React.FC = () => {
     <Layout title="Vencimentos próximos" backTo="/dashboard">
       <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
         <div className="app-container py-8">
+          {deadDebtOnly ? (
+            <div
+              role="status"
+              className="mb-4 rounded-lg border border-amber-400 bg-amber-50 px-4 py-3 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100"
+            >
+              Mostrando só fechamentos marcados como <strong>dívida morta</strong>.
+              Desmarque o filtro para voltar ao dia a dia.
+            </div>
+          ) : null}
           <div className="mb-6 flex flex-wrap gap-2">
             <button
               className={`px-3 py-2 rounded-lg text-sm font-medium ${
@@ -287,11 +386,30 @@ const BillingsPage: React.FC = () => {
                   : "bg-gray-100 text-gray-700"
               }`}
               onClick={() => {
-                setOnlyOverdue((prev) => !prev);
-                setPage(1);
+                patchSearchParams((next) => {
+                  if (onlyOverdue) next.delete("overdue");
+                  else next.set("overdue", "1");
+                  next.delete("page");
+                });
               }}
             >
               Vencidos
+            </button>
+            <button
+              className={`px-3 py-2 rounded-lg text-sm font-medium ${
+                deadDebtOnly
+                  ? "bg-amber-600 text-white"
+                  : "bg-amber-50 text-amber-900 border border-amber-300"
+              }`}
+              onClick={() => {
+                patchSearchParams((next) => {
+                  if (deadDebtOnly) next.delete("divida");
+                  else next.set("divida", "morta");
+                  next.delete("page");
+                });
+              }}
+            >
+              Dívidas mortas
             </button>
             <button
               className="px-3 py-2 rounded-lg text-sm font-medium bg-gray-100 text-gray-700"
@@ -302,12 +420,8 @@ const BillingsPage: React.FC = () => {
             <button
               className="px-3 py-2 rounded-lg text-sm font-medium bg-gray-100 text-gray-700"
               onClick={() => {
-                setStatus("");
-                setCustomerId("");
-                setStartDate("");
-                setEndDate("");
-                setOnlyOverdue(false);
-                setPage(1);
+                setBillingCustomerSearch("");
+                setSearchParams(new URLSearchParams(), { replace: true });
               }}
             >
               Limpar filtros
@@ -333,8 +447,12 @@ const BillingsPage: React.FC = () => {
                 <select
                   value={status}
                   onChange={(e) => {
-                    setStatus(e.target.value as BillingStatus | "");
-                    setPage(1);
+                    const value = e.target.value as BillingStatus | "";
+                    patchSearchParams((next) => {
+                      if (value) next.set("status", value);
+                      else next.delete("status");
+                      next.delete("page");
+                    });
                   }}
                   className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
                 >
@@ -419,8 +537,12 @@ const BillingsPage: React.FC = () => {
                   type="date"
                   value={startDate}
                   onChange={(e) => {
-                    setStartDate(e.target.value);
-                    setPage(1);
+                    const value = e.target.value;
+                    patchSearchParams((next) => {
+                      if (value) next.set("start", value);
+                      else next.delete("start");
+                      next.delete("page");
+                    });
                   }}
                   className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
                 />
@@ -433,8 +555,12 @@ const BillingsPage: React.FC = () => {
                   type="date"
                   value={endDate}
                   onChange={(e) => {
-                    setEndDate(e.target.value);
-                    setPage(1);
+                    const value = e.target.value;
+                    patchSearchParams((next) => {
+                      if (value) next.set("end", value);
+                      else next.delete("end");
+                      next.delete("page");
+                    });
                   }}
                   className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
                 />
@@ -563,6 +689,11 @@ const BillingsPage: React.FC = () => {
                           <td className="px-4 py-3 text-sm text-gray-600 dark:text-gray-400">
                             <div className="flex items-center gap-2">
                               <span>{billingStatusLabel[billing.status] || "Fechamento"}</span>
+                              {billing.isDeadDebt ? (
+                                <span className="inline-flex px-2 py-0.5 rounded-full text-xs bg-amber-200 text-amber-950 dark:bg-amber-900/70 dark:text-amber-100">
+                                  Dívida morta
+                                </span>
+                              ) : null}
                               <span className={`inline-flex px-2 py-0.5 rounded-full text-xs ${
                                 collectionBadge(billing) === "Pago"
                                   ? "bg-green-100 text-green-800"
@@ -587,13 +718,60 @@ const BillingsPage: React.FC = () => {
                             )}
                           </td>
                           <td className="px-4 py-3 text-right text-sm">
-                            <button
-                              type="button"
-                              className="text-gray-700 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white"
-                              onClick={() => handleDownloadPDF(billing._id)}
-                            >
-                              PDF
-                            </button>
+                            <div className="flex flex-wrap justify-end gap-1">
+                              {entityId(billing.rentalId) ? (
+                                <Link
+                                  to={`/rentals/${entityId(billing.rentalId)}`}
+                                  state={{ returnTo: billingsReturnTo }}
+                                  className="px-2 py-0.5 rounded border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 text-xs hover:bg-indigo-50 dark:hover:bg-indigo-950/50"
+                                  title="Abrir o aluguel"
+                                >
+                                  Aluguel
+                                </Link>
+                              ) : null}
+                              {features.financialUnifiedModule ||
+                              entityId(billing.rentalId) ? (
+                                <Link
+                                  to={fechamentoPathForBilling(billing)}
+                                  state={{ returnTo: billingsReturnTo }}
+                                  className="px-2 py-0.5 rounded border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 text-xs hover:bg-gray-50 dark:hover:bg-gray-700"
+                                  title="Abrir o fechamento no financeiro"
+                                >
+                                  Fechamento
+                                </Link>
+                              ) : null}
+                              <button
+                                type="button"
+                                className="px-2 py-0.5 rounded border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 text-xs hover:bg-gray-50 dark:hover:bg-gray-700"
+                                onClick={() => handleDownloadPDF(billing._id)}
+                              >
+                                PDF
+                              </button>
+                              {canManageFinancialUser &&
+                              billing.status !== "paid" &&
+                              billing.status !== "cancelled" ? (
+                                <button
+                                  type="button"
+                                  className="px-2 py-0.5 rounded border border-amber-300 text-amber-800 dark:border-amber-700 dark:text-amber-200 text-xs hover:bg-amber-50 dark:hover:bg-amber-950/30"
+                                  disabled={toggleDeadDebtMutation.isPending}
+                                  onClick={() => {
+                                    const next = !Boolean(billing.isDeadDebt);
+                                    const ok = billing.isDeadDebt
+                                      ? window.confirm("Reativar este fechamento no dia a dia?")
+                                      : window.confirm(
+                                          "Marcar este fechamento como dívida morta?\n\nEle some das listas do dia a dia. Para baixar ou tentar cobrar de novo, use o botão Dívidas mortas.",
+                                        );
+                                    if (!ok) return;
+                                    toggleDeadDebtMutation.mutate({
+                                      id: billing._id,
+                                      isDeadDebt: next,
+                                    });
+                                  }}
+                                >
+                                  {billing.isDeadDebt ? "Reativar" : "Dívida morta"}
+                                </button>
+                              ) : null}
+                            </div>
                           </td>
                         </tr>
                       ))
@@ -612,14 +790,26 @@ const BillingsPage: React.FC = () => {
               <button
                 className="px-3 py-1 border rounded"
                 disabled={page <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                onClick={() =>
+                  patchSearchParams((next) => {
+                    const nextPage = Math.max(1, page - 1);
+                    if (nextPage <= 1) next.delete("page");
+                    else next.set("page", String(nextPage));
+                  })
+                }
               >
                 Anterior
               </button>
               <button
                 className="px-3 py-1 border rounded"
                 disabled={page >= totalPages}
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                onClick={() =>
+                  patchSearchParams((next) => {
+                    const nextPage = Math.min(totalPages, page + 1);
+                    if (nextPage <= 1) next.delete("page");
+                    else next.set("page", String(nextPage));
+                  })
+                }
               >
                 Próxima
               </button>

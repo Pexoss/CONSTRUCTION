@@ -140,6 +140,18 @@ const CustomerSchema = new Schema<ICustomer>(
       type: String,
       trim: true,
     },
+    isDeadDebt: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    deadDebtAt: {
+      type: Date,
+    },
+    deadDebtNote: {
+      type: String,
+      trim: true,
+    },
   },
   {
     timestamps: true,
@@ -160,5 +172,6 @@ CustomerSchema.index(
 // Index for search
 CustomerSchema.index({ companyId: 1, name: 1 });
 CustomerSchema.index({ companyId: 1, email: 1 });
+CustomerSchema.index({ companyId: 1, isDeadDebt: 1 });
 
 export const Customer: Model<ICustomer> = mongoose.model<ICustomer>('Customer', CustomerSchema);

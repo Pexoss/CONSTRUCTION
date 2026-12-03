@@ -7,6 +7,7 @@ export const financialService = {
     startDate?: string;
     endDate?: string;
     billingIssuerId?: string;
+    deadDebt?: string;
   }) => {
     const query = new URLSearchParams();
     Object.entries(params || {}).forEach(([key, value]) => {

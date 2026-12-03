@@ -35,5 +35,10 @@ router.post('/:id/mark-as-paid', requireFinancialManager, billingController.mark
 router.put('/:id', requireFinancialManager, billingController.updateBilling.bind(billingController));
 router.post('/:id/cancel', requireFinancialManager, billingController.cancelBilling.bind(billingController));
 router.post('/:id/refresh', requireFinancialManager, billingController.refreshBilling.bind(billingController));
+router.post(
+  '/:id/dead-debt',
+  requireFinancialManager,
+  billingController.toggleDeadDebt.bind(billingController),
+);
 
 export default router;

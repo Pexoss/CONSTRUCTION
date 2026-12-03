@@ -20,6 +20,10 @@ router.get('/customers/:id', customerController.getCustomerById.bind(customerCon
 router.put('/customers/:id', customerController.updateCustomer.bind(customerController));
 router.delete('/customers/:id', customerController.deleteCustomer.bind(customerController));
 router.patch('/customers/:id/block', customerController.toggleBlockCustomer.bind(customerController));
+router.patch(
+  '/customers/:id/dead-debt',
+  customerController.toggleDeadDebtCustomer.bind(customerController),
+);
 
 // NOVO: Endereços
 router.post('/customers/:id/addresses', customerController.addAddress.bind(customerController));

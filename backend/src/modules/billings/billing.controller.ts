@@ -61,6 +61,7 @@ class BillingController {
       }
       if (req.query.page) filters.page = parseInt(req.query.page as string);
       if (req.query.limit) filters.limit = parseInt(req.query.limit as string);
+      if (req.query.deadDebt) filters.deadDebt = req.query.deadDebt as string;
 
       const result = await billingService.getBillings(companyId, filters);
 
@@ -324,6 +325,28 @@ class BillingController {
       const { id } = req.params;
       const preview = await billingService.previewBillingRefresh(companyId, id);
       res.json({ success: true, data: preview });
+    } catch (error: any) {
+      next(error);
+    }
+  }
+
+  async toggleDeadDebt(req: Request, res: Response, next: NextFunction) {
+    try {
+      const companyId = req.companyId!;
+      const { id } = req.params;
+      const isDeadDebt = req.body?.isDeadDebt;
+      if (typeof isDeadDebt !== "boolean") {
+        res.status(400).json({ success: false, message: "isDeadDebt must be a boolean" });
+        return;
+      }
+      const billing = await billingService.toggleDeadDebt(companyId, id, isDeadDebt);
+      res.json({
+        success: true,
+        data: billing,
+        message: isDeadDebt
+          ? "Fechamento marcado como dívida morta"
+          : "Fechamento reativado no dia a dia",
+      });
     } catch (error: any) {
       next(error);
     }

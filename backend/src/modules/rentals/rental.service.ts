@@ -6143,65 +6143,91 @@ class RentalService {
         value: string,
         yy: number,
       ): number => {
+        const val =
+          value || "________________________________________________________________";
+        const valW = contentW - locatarioLabelW;
         doc.font("Helvetica-Bold").fontSize(9).text(`${label}`, left, yy, {
           width: locatarioLabelW,
           align: "left",
         });
-        doc.font("Helvetica").text(
-          value || "________________________________________________________________",
-          left + locatarioLabelW,
-          yy,
-          { width: contentW - locatarioLabelW },
-        );
-        return yy + 14;
+        doc.font("Helvetica").fontSize(9);
+        const h = Math.max(12, doc.heightOfString(val, { width: valW }));
+        doc.text(val, left + locatarioLabelW, yy, { width: valW });
+        return yy + h + 2;
       };
 
       doc.font("Helvetica-Bold").fontSize(10).text("II — LOCATÁRIO", left, y);
       y += 14;
       {
-        const rowY = y;
-        const leftLabelW = 72;
-        const rightLabelW = 46;
+        const nameLabelW = locatarioLabelW;
+        const nameValue =
+          customer?.name || "______________________________";
+        const nameValW = contentW - nameLabelW;
+        doc.font("Helvetica-Bold").fontSize(9).text("Nome:", left, y, {
+          width: nameLabelW,
+          align: "left",
+        });
+        doc.font("Helvetica").fontSize(9);
+        const nameH = Math.max(
+          12,
+          doc.heightOfString(nameValue, { width: nameValW }),
+        );
+        doc.text(nameValue, left + nameLabelW, y, {
+          width: nameValW,
+          align: "left",
+        });
+        y += nameH + 3;
+
         const colGap = 12;
         const colW = (contentW - colGap) / 2;
-
-        doc
-          .font("Helvetica-Bold")
-          .fontSize(9)
-          .text("Nome:", left, rowY, { width: leftLabelW, align: "left" });
-        doc
-          .font("Helvetica")
-          .fontSize(9)
-          .text(
-            customer?.name || "______________________________",
-            left + leftLabelW,
-            rowY,
-            {
-              width: colW - leftLabelW,
-              align: "left",
-            },
-          );
-
+        const cnpjLabelW = 78;
+        const rightLabelW = 46;
+        const rowY = y;
+        const cnpjValue =
+          customer?.cpfCnpj || "______________________________";
+        const phoneValue =
+          customer?.phone || "______________________________";
+        const leftValW = colW - cnpjLabelW;
         const rightX = left + colW + colGap;
+        const rightValW = colW - rightLabelW;
+
+        doc.font("Helvetica").fontSize(9);
+        const rowH = Math.max(
+          12,
+          doc.heightOfString(cnpjValue, { width: leftValW }),
+          doc.heightOfString(phoneValue, { width: rightValW }),
+        );
+
         doc
           .font("Helvetica-Bold")
           .fontSize(9)
-          .text("Fone:", rightX, rowY, { width: rightLabelW, align: "left" });
+          .text("CNPJ / CPF:", left, rowY, {
+            width: cnpjLabelW,
+            align: "left",
+          });
         doc
           .font("Helvetica")
           .fontSize(9)
-          .text(
-            customer?.phone || "______________________________",
-            rightX + rightLabelW,
-            rowY,
-            {
-              width: colW - rightLabelW,
-              align: "left",
-            },
-          );
-        y = rowY + 14;
+          .text(cnpjValue, left + cnpjLabelW, rowY, {
+            width: leftValW,
+            align: "left",
+          });
+        doc
+          .font("Helvetica-Bold")
+          .fontSize(9)
+          .text("Fone:", rightX, rowY, {
+            width: rightLabelW,
+            align: "left",
+          });
+        doc
+          .font("Helvetica")
+          .fontSize(9)
+          .text(phoneValue, rightX + rightLabelW, rowY, {
+            width: rightValW,
+            align: "left",
+          });
+        y = rowY + rowH + 2;
       }
-      y = lineFieldLocatario("CNPJ / CPF:", customer?.cpfCnpj || "", y);
 
       const endCliente = preferredAddress
         ? [

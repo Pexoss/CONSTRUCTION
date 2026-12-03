@@ -2,6 +2,12 @@ import { foldAccents } from "../../utils/accentInsensitive";
 
 /** Filtros do quadro financeiro (query params: customer, item, obra, start, end, semcobranca). */
 export const WITHOUT_CHARGE_FILTER_PARAM = "semcobranca";
+export const DEAD_DEBT_FILTER_PARAM = "divida";
+export const DEAD_DEBT_FILTER_VALUE = "morta";
+
+export const isDeadDebtOnlyFromSearchParams = (
+  params: URLSearchParams | { get: (key: string) => string | null },
+): boolean => params.get(DEAD_DEBT_FILTER_PARAM) === DEAD_DEBT_FILTER_VALUE;
 
 /** Padrão da aba Fechamentos: só fechamentos sem cobrança (`semcobranca` ausente ou ≠ `0`). */
 export const isWithoutChargeOnlyFromSearchParams = (

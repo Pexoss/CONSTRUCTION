@@ -9,6 +9,7 @@ import {
 
 /** Resumo para alertas na tela de novo aluguel */
 export type CustomerRentalFinancialAlerts = {
+  isDeadDebt?: boolean;
   overdueCharges: { count: number; totalOutstanding: number };
   overdueBillingsWithoutCharge: { count: number; totalOutstanding: number };
 };
@@ -18,6 +19,7 @@ export const customerService = {
     const params = new URLSearchParams();
     if (filters.search) params.append('search', filters.search);
     if (filters.isBlocked !== undefined) params.append('isBlocked', String(filters.isBlocked));
+    if (filters.isDeadDebt !== undefined) params.append('isDeadDebt', String(filters.isDeadDebt));
     if (filters.page) params.append('page', String(filters.page));
     if (filters.limit) params.append('limit', String(filters.limit));
 
@@ -81,6 +83,14 @@ export const customerService = {
     const response = await api.patch<{ success: boolean; message: string; data: Customer }>(
       `/customers/${id}/block`,
       { isBlocked }
+    );
+    return response.data;
+  },
+
+  toggleDeadDebtCustomer: async (id: string, isDeadDebt: boolean) => {
+    const response = await api.patch<{ success: boolean; message: string; data: Customer }>(
+      `/customers/${id}/dead-debt`,
+      { isDeadDebt }
     );
     return response.data;
   },

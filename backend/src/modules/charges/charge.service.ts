@@ -10,6 +10,7 @@ import { transactionService } from "../transactions/transaction.service";
 import { formatDateBrNoTimezoneShift } from "../../shared/utils/date-display.util";
 import { formatCurrencyBr } from "../../shared/utils/money-display.util";
 import { resolveBillingTotal } from "../billings/billing.service";
+import { setBillingsDeadDebt } from "../../shared/utils/dead-debt-customers.util";
 
 const DOC_HEADER_BRAND_LINES = [
   "ALUGUE EQUIPAMENTOS PARA CONSTRUÇÃO CIVIL",
@@ -100,6 +101,8 @@ class ChargeService {
 
     const total = data.totalOverride ?? billings.reduce((acc, b) => acc + (b.outstandingAmount ?? b.calculation.total), 0);
 
+    const inheritDeadDebt =
+      billings.length > 0 && billings.every((billing) => Boolean(billing.isDeadDebt));
     const charge = await Charge.create({
       companyId,
       customerId: billings[0].customerId,
@@ -109,6 +112,8 @@ class ChargeService {
       outstandingAmount: total,
       notes: data.notes,
       createdBy: userId,
+      isDeadDebt: inheritDeadDebt,
+      deadDebtAt: inheritDeadDebt ? new Date() : undefined,
     });
 
     for (const billing of billings) {
@@ -123,6 +128,30 @@ class ChargeService {
       .populate("customerId")
       .populate("billingIds")
       .sort({ createdAt: -1 });
+  }
+
+  async toggleDeadDebt(
+    companyId: string,
+    chargeId: string,
+    isDeadDebt: boolean,
+  ): Promise<ICharge> {
+    const charge = await Charge.findOne({ _id: chargeId, companyId });
+    if (!charge) {
+      throw new Error("Cobrança não encontrada");
+    }
+    if (charge.status === "paid") {
+      throw new Error("Não é possível marcar cobrança paga como dívida morta");
+    }
+    if (charge.status === "cancelled") {
+      throw new Error("Não é possível marcar cobrança cancelada como dívida morta");
+    }
+
+    charge.isDeadDebt = isDeadDebt;
+    charge.deadDebtAt = isDeadDebt ? new Date() : undefined;
+    if (!isDeadDebt) charge.deadDebtNote = undefined;
+    await charge.save();
+    await setBillingsDeadDebt(companyId, charge.billingIds, isDeadDebt);
+    return charge;
   }
 
   async applyPayment(

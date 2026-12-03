@@ -1085,20 +1085,23 @@ class InvoiceService {
       const yLeft = doc.y + 8;
 
       const sicoobPath = resolveSicoobLogoPath();
-      let yRight = footerTop;
+      const logoW = 72;
+      let bankTextW = rightColW;
       if (fs.existsSync(sicoobPath)) {
         try {
-          doc.image(sicoobPath, rightColX, footerTop, { width: 72 });
-          yRight = footerTop + 50;
+          const logoX = right - logoW;
+          doc.image(sicoobPath, logoX, footerTop, { width: logoW });
+          bankTextW = Math.max(90, logoX - rightColX - 8);
         } catch {
-          yRight = footerTop;
+          bankTextW = rightColW;
         }
       }
       doc.font("Helvetica-Bold").fontSize(8).fillColor("#000000");
-      doc.text("Dados Bancários", rightColX, footerTop);
+      doc.text("Dados Bancários", rightColX, footerTop, { width: bankTextW });
+      let yRight = footerTop + 14;
       doc.font("Helvetica").fontSize(7.5);
       for (const line of INVOICE_FOOTER_BANK_LINES) {
-        doc.text(line, rightColX, yRight, { width: rightColW });
+        doc.text(line, rightColX, yRight, { width: bankTextW });
         yRight = doc.y + 2;
       }
 
