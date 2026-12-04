@@ -1121,43 +1121,43 @@ class InvoiceService {
         y = doc.y + 8;
       }
 
-      doc.fillColor("#000000");
-      y += 10;
-      if (y > 700) {
-        doc.addPage();
-        y = 36;
+      if (invoice.status === "paid") {
+        doc.fillColor("#000000");
+        y += 10;
+        if (y > 700) {
+          doc.addPage();
+          y = 36;
+        }
+        doc.font("Helvetica-Bold").fontSize(8).text("RECEBI(EMOS) AS LOCAÇÕES CONSTANTES NESTA FATURA", left, y, {
+          width: pageW,
+        });
+        y += 20;
+        doc.moveTo(left, y).lineTo(right, y).stroke();
+        y += 20;
+
+        const sigBlankW = 70;
+        const sigRightW = 105;
+        const sigMidX = left + sigBlankW + 12;
+        const sigMidW = pageW - sigBlankW - sigRightW - 24;
+        const sigRightX = left + pageW - sigRightW;
+        const sigRowY = y;
+
+        // Coluna esquerda: em branco (reserva de espaço)
+        // Coluna central (maior): rótulo + linha de assinatura
+        doc.font("Helvetica").fontSize(8).fillColor("#000000");
+        doc.text("Identificação e assinatura do recebedor", sigMidX, sigRowY, {
+          width: sigMidW,
+          align: "center",
+        });
+        const lineY = sigRowY + 14;
+        doc.moveTo(sigMidX, lineY).lineTo(sigMidX + sigMidW, lineY).strokeColor("#000000").stroke();
+
+        // Coluna direita: número da fatura
+        doc.font("Helvetica-Bold").fontSize(8).text(`Nº ${invoice.invoiceNumber}`, sigRightX, sigRowY, {
+          width: sigRightW,
+          align: "right",
+        });
       }
-      doc.font("Helvetica-Bold").fontSize(8).text("RECEBI(EMOS) AS LOCAÇÕES CONSTANTES NESTA FATURA", left, y, {
-        width: pageW,
-      });
-      y += 20;
-      doc.moveTo(left, y).lineTo(right, y).stroke();
-      y += 20;
-
-      const sigBlankW = 70;
-      const sigRightW = 105;
-      const sigMidX = left + sigBlankW + 12;
-      const sigMidW = pageW - sigBlankW - sigRightW - 24;
-      const sigRightX = left + pageW - sigRightW;
-      const sigRowY = y;
-
-      // Coluna esquerda: em branco (reserva de espaço)
-      // Coluna central (maior): rótulo + linha de assinatura
-      doc.font("Helvetica").fontSize(8).fillColor("#000000");
-      doc.text("Identificação e assinatura do recebedor", sigMidX, sigRowY, {
-        width: sigMidW,
-        align: "center",
-      });
-      const lineY = sigRowY + 14;
-      doc.moveTo(sigMidX, lineY).lineTo(sigMidX + sigMidW, lineY).strokeColor("#000000").stroke();
-
-      // Coluna direita: número da fatura
-      doc.font("Helvetica-Bold").fontSize(8).text(`Nº ${invoice.invoiceNumber}`, sigRightX, sigRowY, {
-        width: sigRightW,
-        align: "right",
-      });
-
-      y = lineY + 16;
 
       doc.end();
     });

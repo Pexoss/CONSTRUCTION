@@ -642,6 +642,10 @@ const FinancialCenterPage: React.FC = () => {
   const selectedEligibleBillingIds = selectedBillings
     .filter(isBillingEligibleForCharge)
     .map((bill: any) => bill._id);
+  const selectedBillingsOutstandingTotal = selectedBillings.reduce(
+    (acc: number, bill: any) => acc + getBillingOutstanding(bill),
+    0,
+  );
   const selectedCustomerIds = Array.from(
     new Set(selectedBillings.map((bill: any) => String(bill.customerId?._id || bill.customerId))),
   );
@@ -1771,8 +1775,11 @@ const FinancialCenterPage: React.FC = () => {
                       {createChargeMutation.isPending ? "Criando…" : "Criar cobrança"}
                     </button>
                     {selectedEligibleBillingIds.length > 0 && (
-                      <span className="text-2xs text-gray-500 dark:text-gray-400 text-right max-w-[220px]">
+                      <span className="text-2xs text-gray-500 dark:text-gray-400 text-right max-w-[260px]">
                         {selectedEligibleBillingIds.length} fechamento(s) elegível(is) para nova cobrança
+                        <span className="block mt-0.5 font-medium tabular-nums text-gray-700 dark:text-gray-200">
+                          Soma em aberto: {formatCurrencyBr(selectedBillingsOutstandingTotal)}
+                        </span>
                       </span>
                     )}
                     {hasMixedCustomers && (
