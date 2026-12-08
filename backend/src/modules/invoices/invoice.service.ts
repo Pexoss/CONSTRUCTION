@@ -97,7 +97,7 @@ async function findInvoiceRelatedCharges(
     ...(clauses.length === 1 ? clauses[0] : { $or: clauses }),
   })
     .select("status payments")
-    .lean();
+    .lean<ICharge[]>();
 }
 
 const LEGACY_INVOICE_PERIOD_REGEX = /\((\d{2}\/\d{2}\/\d{4})\s*a\s*(\d{2}\/\d{2}\/\d{4})\)/;
