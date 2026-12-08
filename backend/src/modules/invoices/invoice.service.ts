@@ -82,7 +82,7 @@ function latestChargePaymentDate(charges: Array<Pick<ICharge, "payments">>): Dat
 async function findInvoiceRelatedCharges(
   companyId: string,
   invoice: IInvoice,
-): Promise<ICharge[]> {
+): Promise<Array<Pick<ICharge, "status" | "payments">>> {
   const clauses: Record<string, unknown>[] = [];
   if (Array.isArray(invoice.chargeIds) && invoice.chargeIds.length > 0) {
     clauses.push({ _id: { $in: invoice.chargeIds } });
@@ -91,13 +91,14 @@ async function findInvoiceRelatedCharges(
     clauses.push({ billingIds: { $in: invoice.billingIds } });
   }
   if (clauses.length === 0) return [];
-  return Charge.find({
+  const rows = await Charge.find({
     companyId,
     status: { $ne: "cancelled" },
     ...(clauses.length === 1 ? clauses[0] : { $or: clauses }),
   })
     .select("status payments")
     .lean();
+  return rows as Array<Pick<ICharge, "status" | "payments">>;
 }
 
 const LEGACY_INVOICE_PERIOD_REGEX = /\((\d{2}\/\d{2}\/\d{4})\s*a\s*(\d{2}\/\d{2}\/\d{4})\)/;
