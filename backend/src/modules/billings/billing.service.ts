@@ -20,6 +20,7 @@ import {
   sortBillingRowsFreteLastStable,
 } from '../../shared/utils/billing-display-order.util';
 import { formatCurrencyBr } from '../../shared/utils/money-display.util';
+import { formatCpfCnpjForDisplay } from '../../shared/utils/document.utils';
 import {
   applyDeadDebtCustomerFilter,
   deadDebtCustomerIds,
@@ -1787,7 +1788,7 @@ class BillingService {
       // Customer Info
       doc.fontSize(12).text('Cliente:', { underline: true });
       doc.text(customer.name || 'Cliente');
-      if (customer.cpfCnpj) doc.text(`CPF/CNPJ: ${customer.cpfCnpj}`);
+      if (customer.cpfCnpj) doc.text(`CPF/CNPJ: ${formatCpfCnpjForDisplay(customer.cpfCnpj)}`);
       if (customer.email) doc.text(`Email: ${customer.email}`);
       if (customer.phone) doc.text(`Telefone: ${customer.phone}`);
       const customerAddresses = customer?.addresses || [];

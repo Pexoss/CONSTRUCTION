@@ -11,6 +11,10 @@ import {
   formatYmdLocal,
 } from "./rental-billing-simulation";
 import { unpaidReturnChargeWindow } from "../../shared/utils/rental-period.util";
+import {
+  rentalLineKeyFamily,
+  rentalLineKeysShareSegment,
+} from "../../shared/utils/rental-line-key.util";
 
 const d = (y: number, m: number, day: number) => new Date(y, m - 1, day);
 const dt = (y: number, m: number, day: number, h: number, min: number) =>
@@ -426,6 +430,23 @@ describe("antecipação de fechamentos futuros (simulação)", () => {
     ]);
     expect(rows.filter((r) => r.kind === "draft")).toHaveLength(0);
   });
+
+  it("item em campo: antecipa ciclo que começa depois da devolução prevista no contrato", () => {
+    const rows = simulateAdvancePeriodicClosures(
+      {
+        pickupScheduled: d(2026, 4, 1),
+        rentalType: "monthly",
+        returnScheduled: d(2026, 4, 30),
+        lastBillingDate: d(2026, 4, 30),
+      },
+      d(2026, 5, 6),
+      d(2026, 5, 31),
+    );
+    const approved = rows.filter((r) => r.kind === "approved");
+    expect(approved.map((r) => formatYmdLocal(r.periodStart))).toContain(
+      "2026-05-01",
+    );
+  });
 });
 
 describe("devolução parcial quantitativa — saldo continua no mesmo período", () => {
@@ -531,5 +552,35 @@ describe("devolução após fechamentos pagos — só o período não pago", () 
     expect(window.alreadyCovered).toBe(false);
     expect(formatYmdLocal(window.periodStart)).toBe("2026-04-01");
     expect(formatYmdLocal(window.periodEnd)).toBe("2026-04-20");
+  });
+
+  it("diária no mesmo dia (08:00→16:30) cobra um único período da retirada à devolução", () => {
+    const pickup = dt(2026, 12, 8, 8, 0);
+    const returned = dt(2026, 12, 8, 16, 30);
+    const window = unpaidReturnChargeWindow({
+      pickup,
+      returnAt: returned,
+      rentalType: "daily",
+    });
+    expect(window.alreadyCovered).toBe(false);
+    expect(window.periodStart.getTime()).toBe(pickup.getTime());
+    expect(window.periodEnd.getTime()).toBe(returned.getTime());
+  });
+});
+
+describe("chave de linha — devolução no mesmo dia", () => {
+  it("família ignora a data de devolução prevista para não duplicar o fechamento diário", () => {
+    const before =
+      "item1|no-unit|daily|2026-12-08|2026-12-20|line-a";
+    const after =
+      "item1|no-unit|daily|2026-12-08|2026-12-08|line-a";
+    expect(rentalLineKeyFamily(before)).toBe(rentalLineKeyFamily(after));
+    expect(rentalLineKeysShareSegment(before, after)).toBe(true);
+    expect(
+      rentalLineKeysShareSegment(
+        before,
+        "item1|no-unit|daily|2026-12-08|2026-12-08|line-b",
+      ),
+    ).toBe(false);
   });
 });

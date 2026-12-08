@@ -52,11 +52,17 @@ import billingService, {
 import {
   isValidCpfCnpj,
   normalizeDocument,
+  formatCpfCnpjForDisplay,
 } from "../../shared/utils/document.utils";
 import { Billing } from "../billings/billing.model";
 import { Charge } from "../charges/charge.model";
 import { Invoice } from "../invoices/invoice.model";
-import { asIdString, buildRentalLineKey } from "../../shared/utils/rental-line-key.util";
+import {
+  asIdString,
+  buildRentalLineKey,
+  rentalLineKeyFamily,
+  rentalLineKeysShareSegment,
+} from "../../shared/utils/rental-line-key.util";
 import { Company } from "../companies/company.model";
 import { allocateNextRentalSequenceNumber } from "./rental.sequence.util";
 import fs from "fs";
@@ -569,6 +575,30 @@ class RentalService {
     return Array.from(keys);
   }
 
+  private billingPeriodEndMatchesReturn(
+    periodEnd: Date | string,
+    returnActual: Date | string,
+    rentalType?: string,
+  ): boolean {
+    const pe = new Date(periodEnd);
+    const ret = new Date(returnActual);
+    if (Number.isNaN(pe.getTime()) || Number.isNaN(ret.getTime())) {
+      return false;
+    }
+    if (pe.getTime() === ret.getTime()) {
+      return true;
+    }
+    const clockDaily =
+      rentalType === "daily" &&
+      (!isLocalMidnight(pe) || !isLocalMidnight(ret));
+    if (clockDaily) {
+      return Math.abs(pe.getTime() - ret.getTime()) <= 60 * 1000;
+    }
+    return (
+      this.normalizeDate(pe).getTime() === this.normalizeDate(ret).getTime()
+    );
+  }
+
   private billingPeriodBoundMatches(
     stored: Date,
     expected: Date,
@@ -800,6 +830,137 @@ class RentalService {
    * Fechamentos com vários equipamentos são ignorados.
    * returnCorrectionLineBefore relaxa a chave ao corrigir tipo/data da devolução.
    */
+  private billingOverlapCohortKey(billing: {
+    rentalType?: string;
+    items?: Array<{ rentalLineKey?: string; itemId?: any; unitId?: string }>;
+  }): string {
+    const first = (billing.items || [])[0] || {};
+    const lineKey = String(first.rentalLineKey || "").trim();
+    const rt = String(billing.rentalType || "daily");
+    if (lineKey) {
+      return `${rt}|${rentalLineKeyFamily(lineKey)}`;
+    }
+    const itemId = first.itemId?.toString?.() || String(first.itemId || "");
+    const unitId =
+      first.unitId != null && String(first.unitId).trim() !== ""
+        ? String(first.unitId).trim()
+        : "no-unit";
+    return `${rt}|fb:${itemId}|${unitId}`;
+  }
+
+  /**
+   * Diária no mesmo dia (ex.: 08:00→16:30) pode deixar o fechamento aberto
+   * (retirada → agora) junto com o da devolução. Mantém só o da devolução.
+   */
+  private findRedundantUnpaidOverlappingBillingIds(
+    rental: IRental,
+    billings: Array<{
+      _id: any;
+      rentalType?: string;
+      periodStart: Date;
+      periodEnd: Date;
+      notes?: string;
+      items?: Array<{ rentalLineKey?: string; itemId?: any; unitId?: string }>;
+    }>,
+  ): Set<string> {
+    const redundant = new Set<string>();
+    const groups = new Map<string, typeof billings>();
+    for (const billing of billings) {
+      if (!(billing.items || []).length) continue;
+      const key = this.billingOverlapCohortKey(billing);
+      const list = groups.get(key) || [];
+      list.push(billing);
+      groups.set(key, list);
+    }
+
+    const overlaps = (a: (typeof billings)[0], b: (typeof billings)[0]) => {
+      const aStart = this.normalizeDate(new Date(a.periodStart)).getTime();
+      const aEnd = this.normalizeDate(new Date(a.periodEnd)).getTime();
+      const bStart = this.normalizeDate(new Date(b.periodStart)).getTime();
+      const bEnd = this.normalizeDate(new Date(b.periodEnd)).getTime();
+      return aStart <= bEnd && bStart <= aEnd;
+    };
+
+    const notesPreferReturn = (billing: (typeof billings)[0]) => {
+      const notes = String(billing.notes || "").toLowerCase();
+      return (
+        notes.includes("devolução") ||
+        notes.includes("final do item") ||
+        notes.includes("fechamento final")
+      );
+    };
+
+    for (const group of groups.values()) {
+      if (group.length < 2) continue;
+
+      const firstRow = (group[0].items || [])[0];
+      const returnedItem = this.findRentalItemMatchingBillingRow(
+        rental,
+        firstRow || {},
+      );
+      const returnAt = returnedItem?.returnActual
+        ? new Date(returnedItem.returnActual)
+        : null;
+
+      const connected: (typeof billings)[0][] = [];
+      const seen = new Set<string>();
+      const stack = [...group];
+      while (stack.length) {
+        const current = stack.pop()!;
+        const id = String(current._id);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        connected.push(current);
+        for (const other of group) {
+          const otherId = String(other._id);
+          if (seen.has(otherId)) continue;
+          if (overlaps(current, other)) {
+            stack.push(other);
+          }
+        }
+      }
+      if (connected.length < 2) continue;
+
+      const scored = connected.map((billing) => {
+        let score = 0;
+        if (notesPreferReturn(billing)) score += 1000;
+        if (returnAt && !Number.isNaN(returnAt.getTime())) {
+          const end = new Date(billing.periodEnd).getTime();
+          score -= Math.abs(end - returnAt.getTime()) / 1000;
+        } else {
+          score += new Date(billing.periodEnd).getTime() / 1e12;
+        }
+        return { billing, score };
+      });
+      scored.sort((a, b) => b.score - a.score);
+      for (const extra of scored.slice(1)) {
+        redundant.add(String(extra.billing._id));
+      }
+    }
+
+    return redundant;
+  }
+
+  private billingRowMatchesAllowedLineKeys(
+    bi: any,
+    allowedKeys: string[],
+  ): boolean {
+    if (!allowedKeys.length) {
+      return true;
+    }
+    const rowKey =
+      typeof bi?.rentalLineKey === "string" && bi.rentalLineKey.trim().length > 0
+        ? bi.rentalLineKey.trim()
+        : "";
+    if (!rowKey) {
+      return true;
+    }
+    return allowedKeys.some(
+      (key) =>
+        key === rowKey || rentalLineKeysShareSegment(key, rowKey),
+    );
+  }
+
   private async deleteUnpaidBillingsOverlappingItemWindow(
     companyId: string,
     rentalId: mongoose.Types.ObjectId,
@@ -809,10 +970,20 @@ class RentalService {
     windowEnd: Date,
     openSegmentRentalLineKey?: string,
     returnCorrectionLineBefore?: IRentalItem,
+    extraLineKeys?: string[],
   ): Promise<void> {
     const winStart = this.normalizeDate(windowStart);
     const winEnd = this.normalizeDate(windowEnd);
     const idStr = itemId?.toString?.() || String(itemId);
+    const allowedLineKeys = [
+      ...(typeof openSegmentRentalLineKey === "string" &&
+      openSegmentRentalLineKey.trim().length > 0
+        ? [openSegmentRentalLineKey.trim()]
+        : []),
+      ...((extraLineKeys || [])
+        .map((key) => String(key || "").trim())
+        .filter(Boolean)),
+    ];
 
     const billings = await Billing.find({
       companyId,
@@ -852,22 +1023,8 @@ class RentalService {
             matchKeys,
           );
         }
-        const scopedKey =
-          typeof openSegmentRentalLineKey === "string" &&
-          openSegmentRentalLineKey.trim().length > 0
-            ? openSegmentRentalLineKey.trim()
-            : undefined;
-        if (scopedKey) {
-          const rowKey =
-            typeof bi?.rentalLineKey === "string" && bi.rentalLineKey.trim().length > 0
-              ? bi.rentalLineKey.trim()
-              : "";
-          if (!rowKey) {
-            return false;
-          }
-          if (rowKey !== scopedKey) {
-            return false;
-          }
+        if (allowedLineKeys.length) {
+          return this.billingRowMatchesAllowedLineKeys(bi, allowedLineKeys);
         }
         return true;
       });
@@ -1071,21 +1228,14 @@ class RentalService {
     }
 
     const isReturnClosureBilling = (billing: (typeof billings)[0]): boolean => {
-      const periodEndNorm = this.normalizeDate(billing.periodEnd);
       const rows = billing.items || [];
       if (!rows.length) return false;
+      const billingType = String(billing.rentalType || "daily");
 
       return rows.some((billingItem: any) => {
         const lineKey = billingItem.rentalLineKey
-          ? String(billingItem.rentalLineKey)
+          ? String(billingItem.rentalLineKey).trim()
           : "";
-        if (lineKey) {
-          const cutoff = returnedLineCutoffs.get(lineKey);
-          if (cutoff && periodEndNorm.getTime() === cutoff.getTime()) {
-            return true;
-          }
-        }
-
         const itemIdBid =
           billingItem.itemId?.toString?.() || String(billingItem.itemId);
         const uidBid =
@@ -1105,8 +1255,22 @@ class RentalService {
           } else if (ri.unitId) {
             continue;
           }
-          const cutoff = this.normalizeDate(ri.returnActual);
-          if (periodEndNorm.getTime() === cutoff.getTime()) {
+          if (lineKey) {
+            const currentKey = buildRentalLineKey(ri as any);
+            if (
+              lineKey !== currentKey &&
+              !rentalLineKeysShareSegment(lineKey, currentKey)
+            ) {
+              continue;
+            }
+          }
+          if (
+            this.billingPeriodEndMatchesReturn(
+              billing.periodEnd,
+              ri.returnActual,
+              billingType,
+            )
+          ) {
             return true;
           }
         }
@@ -1147,9 +1311,15 @@ class RentalService {
       return false;
     };
 
+    const redundantOverlapIds = this.findRedundantUnpaidOverlappingBillingIds(
+      rental,
+      billings,
+    );
+
     const obsoleteCombined = billings.filter(
       (billing) =>
         isStaleTypedReturnClosure(billing) ||
+        redundantOverlapIds.has(String(billing._id)) ||
         (!isReturnClosureBilling(billing) &&
           (obsolete.some((b) => String(b._id) === String(billing._id)) ||
             obsoleteDraftIds.has(String(billing._id)))),
@@ -2311,6 +2481,20 @@ class RentalService {
     const withBillings = await Rental.findOne({ _id: rental._id, companyId });
     return withBillings || rental;
   }
+
+  private rentalItemsPendingReturn(rental: IRental): IRentalItem[] {
+    return (rental.items || []).filter((item) => !item.returnActual);
+  }
+
+  private assertAllRentalItemsReturned(rental: IRental): void {
+    const pending = this.rentalItemsPendingReturn(rental);
+    if (pending.length > 0) {
+      throw badRequest(
+        `Não é possível finalizar: ${pending.length} item(ns) ainda não foi/foram devolvido(s)`,
+      );
+    }
+  }
+
   async closeRental(companyId: string, rentalId: string, userId: string) {
     const rental = await Rental.findOne({ _id: rentalId, companyId });
 
@@ -2321,6 +2505,10 @@ class RentalService {
     if (rental.status === "completed") {
       throw badRequest("Aluguel já finalizado");
     }
+    if (rental.status === "cancelled") {
+      throw badRequest("Não é possível finalizar aluguel cancelado");
+    }
+    this.assertAllRentalItemsReturned(rental);
 
     //Datas reais
     const pickupDate =
@@ -3128,6 +3316,9 @@ class RentalService {
     if (!rental) {
       throw notFound("Aluguel não encontrado");
     }
+    if (rental.status === "cancelled") {
+      throw badRequest("Não é possível devolver itens de aluguel cancelado");
+    }
 
     const targetItem = this.findOpenRentalItem(
       rental.items,
@@ -3165,6 +3356,9 @@ class RentalService {
     const returnAt = new Date(returnDate || new Date());
     const returnNorm =
       rtClose === "daily" ? returnAt : this.normalizeDate(returnAt);
+    const lineKeysBeforeReturn = this.rentalLineKeysForCorrectionMatch(
+      this.snapshotReturnedLineForBilling(targetItem),
+    );
     targetItem.returnActual = returnNorm;
     targetItem.returnScheduled = returnNorm;
     if (
@@ -3225,6 +3419,11 @@ class RentalService {
         periodStartRaw,
         periodEndCharge,
         rentalLineKey,
+        undefined,
+        [
+          ...lineKeysBeforeReturn,
+          ...this.rentalLineKeysForCorrectionMatch(targetItem),
+        ],
       );
     }
 
@@ -3413,7 +3612,7 @@ class RentalService {
 
       // Status muda para ready_to_close quando todos os itens foram devolvidos
       // Aguardando confirmação do usuário para finalizar completamente
-      if (rental.status !== "ready_to_close") {
+      if (rental.status !== "ready_to_close" && rental.status !== "completed") {
         rental.status = "ready_to_close";
       }
     }
@@ -3473,8 +3672,8 @@ class RentalService {
     if (!rental) {
       throw notFound("Aluguel não encontrado");
     }
-    if (rental.status === "completed" || rental.status === "cancelled") {
-      throw badRequest("Não é possível devolver itens de aluguel finalizado/cancelado");
+    if (rental.status === "cancelled") {
+      throw badRequest("Não é possível devolver itens de aluguel cancelado");
     }
 
     const returnAt =
@@ -3529,6 +3728,14 @@ class RentalService {
       const isLoan = this.isLoanLine(targetItem);
 
       if (!isLoan && !alreadyCovered) {
+        const keysBeforeReturn =
+          this.rentalLineKeysForCorrectionMatch(targetItem);
+        const keysAfterReturn = this.rentalLineKeysForCorrectionMatch({
+          ...targetItem,
+          returnScheduled: periodEndCharge,
+          returnActual:
+            billingRt === "daily" ? returnAt : finalReturnDateNorm,
+        } as IRentalItem);
         await this.deleteUnpaidBillingsOverlappingItemWindow(
           companyId,
           rental._id,
@@ -3537,6 +3744,8 @@ class RentalService {
           periodStartRaw,
           periodEndCharge,
           buildRentalLineKey(targetItem as any),
+          undefined,
+          [...keysBeforeReturn, ...keysAfterReturn],
         );
       }
 
@@ -3913,7 +4122,9 @@ class RentalService {
 
     const allReturned = rental.items.every((item) => item.returnActual);
     if (allReturned) {
-      rental.status = "ready_to_close";
+      if (rental.status !== "completed") {
+        rental.status = "ready_to_close";
+      }
       const latestReturn = rental.items.reduce<Date | null>((acc, item) => {
         if (!item.returnActual) return acc;
         const t = new Date(item.returnActual);
@@ -4961,6 +5172,108 @@ class RentalService {
     return itemFilter;
   }
 
+  private findRentalItemMatchingBillingRow(
+    rental: IRental,
+    row: { rentalLineKey?: string; itemId?: any; unitId?: string },
+  ): IRentalItem | undefined {
+    const lineKey = String(row.rentalLineKey || "").trim();
+    const itemId = row.itemId?.toString?.() || String(row.itemId || "");
+    const unitId = row.unitId ? String(row.unitId).trim() : "";
+    return (rental.items || []).find((rentalItem) => {
+      if (lineKey) {
+        const currentKey = String(buildRentalLineKey(rentalItem as any)).trim();
+        return (
+          currentKey === lineKey ||
+          rentalLineKeysShareSegment(currentKey, lineKey)
+        );
+      }
+      const rentalItemId =
+        rentalItem.itemId?.toString?.() || String(rentalItem.itemId || "");
+      if (rentalItemId !== itemId) {
+        return false;
+      }
+      const rentalUnit = rentalItem.unitId
+        ? String(rentalItem.unitId).trim()
+        : "";
+      return unitId ? rentalUnit === unitId : !rentalUnit;
+    });
+  }
+
+  private advanceRentalItemCursorFromBilling(
+    rental: IRental,
+    billing: { items?: Array<{ rentalLineKey?: string; itemId?: any; unitId?: string }>; periodEnd: Date; rentalType?: RentalType },
+  ): void {
+    const periodEnd = this.normalizeDate(billing.periodEnd);
+    for (const row of billing.items || []) {
+      const item = this.findRentalItemMatchingBillingRow(rental, row);
+      if (!item || item.returnActual) {
+        continue;
+      }
+      const current = item.lastBillingDate
+        ? this.normalizeDate(item.lastBillingDate)
+        : null;
+      if (!current || periodEnd.getTime() > current.getTime()) {
+        item.lastBillingDate = periodEnd;
+        const cycle: RentalType = item.rentalType || billing.rentalType || "daily";
+        item.nextBillingDate = this.getPeriodEnd(
+          this.addDays(periodEnd, 1),
+          cycle,
+        );
+      }
+    }
+  }
+
+  private async promoteDraftBillingsThroughDate(
+    companyId: string,
+    rental: IRental,
+    until: Date,
+    notes: string,
+  ): Promise<number> {
+    const untilN = this.normalizeDate(until);
+    const drafts = await Billing.find({
+      companyId,
+      rentalId: rental._id,
+      status: "draft",
+    });
+    let promoted = 0;
+    for (const billing of drafts) {
+      const periodStart = this.normalizeDate(billing.periodStart);
+      if (periodStart.getTime() > untilN.getTime()) {
+        continue;
+      }
+      if (this.billingBelongsToReturnedLine(rental, billing)) {
+        continue;
+      }
+      const firstRow = (billing.items || [])[0];
+      if (firstRow?.itemId) {
+        const alreadyApproved = await Billing.findOne({
+          companyId,
+          rentalId: rental._id,
+          periodStart,
+          status: { $in: ["approved", "pending_approval", "paid"] },
+          "items.itemId": firstRow.itemId,
+          _id: { $ne: billing._id },
+        }).lean();
+        if (alreadyApproved) {
+          continue;
+        }
+      }
+      billing.status = "approved";
+      const prevNotes = String(billing.notes || "").trim();
+      if (!prevNotes.includes("antecipado")) {
+        billing.notes = [prevNotes, notes].filter(Boolean).join("\n");
+      }
+      await billing.save();
+      await billingService.refreshBillingFromRental(
+        companyId,
+        String(billing._id),
+      );
+      this.advanceRentalItemCursorFromBilling(rental, billing);
+      promoted += 1;
+    }
+    return promoted;
+  }
+
   private async ensureApprovedPeriodBillingForItem(
     companyId: string,
     rental: IRental,
@@ -4972,12 +5285,21 @@ class RentalService {
     includeServices: boolean,
     notes: string,
   ): Promise<"created" | "promoted" | "exists"> {
-    const existing = await Billing.findOne({
+    const startNorm = this.normalizeDate(periodStart);
+    const endNorm = this.normalizeDate(periodEnd);
+    let existing = await Billing.findOne({
       ...itemFilter,
-      periodStart: this.normalizeDate(periodStart),
-      periodEnd: this.normalizeDate(periodEnd),
+      periodStart: startNorm,
+      periodEnd: endNorm,
       status: { $ne: "cancelled" },
     });
+    if (!existing) {
+      existing = await Billing.findOne({
+        ...itemFilter,
+        periodStart: startNorm,
+        status: "draft",
+      });
+    }
 
     if (existing) {
       if (existing.status === "draft") {
@@ -5033,16 +5355,15 @@ class RentalService {
     draftsCreated: number;
     skipReason?: "rental_not_active";
   }> {
-    const due = await this.processDueBillings(companyId, rentalId, userId);
-    if (due.skipReason === "rental_not_active") {
-      return {
-        created: 0,
-        promoted: 0,
-        skipped: 0,
-        draftsCreated: 0,
-        skipReason: "rental_not_active",
-      };
+    const rentalCheck = await Rental.findOne({ _id: rentalId, companyId });
+    if (!rentalCheck) {
+      throw notFound("Aluguel não encontrado");
     }
+    if (rentalCheck.status === "cancelled") {
+      throw badRequest("Não é possível gerar fechamentos de aluguel cancelado");
+    }
+
+    await this.processDueBillings(companyId, rentalId, userId);
 
     const rental = await Rental.findOne({ _id: rentalId, companyId });
     if (!rental) {
@@ -5063,6 +5384,7 @@ class RentalService {
         companyId,
         rentalId: rental._id,
       })) === 0;
+    const futureNote = "Fechamento futuro (antecipado)";
 
     for (const item of rental.items) {
       if (!item.pickupScheduled && rental.dates.pickupScheduled) {
@@ -5080,14 +5402,10 @@ class RentalService {
         item,
         cycle,
       );
-      const scheduledReturn = this.getScheduledReturnNorm(item, rental);
-      let itemUntil = until;
-      if (scheduledReturn && scheduledReturn.getTime() < itemUntil.getTime()) {
-        itemUntil = scheduledReturn;
-      }
+      /** Item ainda em campo: gera até a data pedida, mesmo após a devolução prevista no contrato. */
+      const itemUntil = until;
 
       const maxPeriods = cycle === "daily" ? 366 : 36;
-      const futureNote = "Fechamento futuro (antecipado)";
 
       if (cycle === "daily") {
         const pickupPure = new Date(item.pickupScheduled);
@@ -5184,16 +5502,7 @@ class RentalService {
         periodStart.getTime() <= itemUntil.getTime() &&
         generated < maxPeriods
       ) {
-        if (scheduledReturn && periodStart.getTime() > scheduledReturn.getTime()) {
-          break;
-        }
-        let cycleEnd = this.normalizeDate(nextBillingDate);
-        if (
-          scheduledReturn &&
-          cycleEnd.getTime() > scheduledReturn.getTime()
-        ) {
-          cycleEnd = scheduledReturn;
-        }
+        const cycleEnd = this.normalizeDate(nextBillingDate);
         if (cycleEnd.getTime() < periodStart.getTime()) {
           break;
         }
@@ -5222,14 +5531,15 @@ class RentalService {
         nextBillingDate = expectedNextBillingDate;
         item.nextBillingDate = expectedNextBillingDate;
         generated += 1;
-        if (
-          scheduledReturn &&
-          this.normalizeDate(cycleEnd).getTime() >= scheduledReturn.getTime()
-        ) {
-          break;
-        }
       }
     }
+
+    promoted += await this.promoteDraftBillingsThroughDate(
+      companyId,
+      rental,
+      until,
+      futureNote,
+    );
 
     await this.saveRentalAfterBillingSideEffects(rental);
 
@@ -5261,6 +5571,7 @@ class RentalService {
     }
 
     if (rental.status !== "active" && rental.status !== "overdue") {
+      await this.removeObsoleteUnpaidBillingsForCurrentRental(companyId, rental);
       return { created: 0, draftsCreated: 0, skipReason: "rental_not_active" };
     }
 
@@ -6183,8 +6494,9 @@ class RentalService {
         const cnpjLabelW = 78;
         const rightLabelW = 46;
         const rowY = y;
-        const cnpjValue =
-          customer?.cpfCnpj || "______________________________";
+        const cnpjValue = customer?.cpfCnpj
+          ? formatCpfCnpjForDisplay(customer.cpfCnpj)
+          : "______________________________";
         const phoneValue =
           customer?.phone || "______________________________";
         const leftValW = colW - cnpjLabelW;
@@ -7013,6 +7325,10 @@ class RentalService {
       return;
     }
 
+    if (newStatus === "completed") {
+      this.assertAllRentalItemsReturned(rental);
+    }
+
     if (newStatus === "cancelled") {
       if (oldStatus === "completed") {
         throw badRequest("Não é possível cancelar um aluguel já finalizado.");
@@ -7143,12 +7459,6 @@ class RentalService {
         this.calculateFinalPricing(rental, adjustments?.returnDate);
 
       rental.dates.returnActual = returnDate;
-
-      for (const item of rental.items) {
-        if (!item.returnActual) {
-          item.returnActual = returnDate;
-        }
-      }
 
       rental.pricing.originalEquipmentSubtotal =
         rental.pricing.equipmentSubtotal;
@@ -7357,13 +7667,6 @@ class RentalService {
       // Marca data de conclusão
       rental.dates.returnActual = rental.dates.returnActual || new Date();
 
-      // Garante que todos os itens tenham returnActual
-      for (const item of rental.items) {
-        if (!item.returnActual) {
-          item.returnActual = rental.dates.returnActual;
-        }
-      }
-
       // Os valores de pricing já foram recalculados em closeRentalItem
       // Apenas garantimos que o total não seja negativo (proteção contra erros)
       rental.pricing.total = Math.max(0, rental.pricing.total || 0);
@@ -7427,15 +7730,32 @@ class RentalService {
       const periodEndNorm =
         rt === "daily" ? periodEndCharge : this.normalizeDate(periodEndCharge);
 
-      const existing = await Billing.findOne({
+      const existingCandidates = await Billing.find({
         companyId: rental.companyId,
         rentalId: rental._id,
         status: { $nin: ["paid", "cancelled"] },
         rentalType: rt,
         "items.itemId": item.itemId,
         ...(item.unitId ? { "items.unitId": item.unitId } : {}),
-        "items.rentalLineKey": rentalLineKey,
       }).lean();
+      const family = rentalLineKeyFamily(rentalLineKey);
+      const existing = existingCandidates.find((billing) =>
+        (billing.items || []).some((row: any) => {
+          const rowKey = String(row.rentalLineKey || "").trim();
+          if (rowKey) {
+            return (
+              rowKey === rentalLineKey ||
+              rentalLineKeyFamily(rowKey) === family
+            );
+          }
+          const rowItemId = row.itemId?.toString?.() || String(row.itemId);
+          const itemId = item.itemId?.toString?.() || String(item.itemId);
+          if (rowItemId !== itemId) return false;
+          const rowUnit = row.unitId ? String(row.unitId).trim() : "";
+          const itemUnit = item.unitId ? String(item.unitId).trim() : "";
+          return itemUnit ? rowUnit === itemUnit : !rowUnit;
+        }),
+      );
 
       if (existing) {
         continue;

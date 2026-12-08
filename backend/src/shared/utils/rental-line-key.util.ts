@@ -46,3 +46,29 @@ export function buildRentalLineKey(item: {
   }
   return `${itemId}|${unitId}|${rentalType}|${pickup}|${ret}`;
 }
+
+/**
+ * Família da linha ignorando a data de devolução prevista.
+ * Na devolução no mesmo dia a chave muda (`returnScheduled`), mas o fechamento
+ * diário aberto (retirada → agora) continua sendo o mesmo segmento.
+ */
+export function rentalLineKeyFamily(key: string): string {
+  const parts = String(key || "").trim().split("|");
+  if (parts.length >= 5) {
+    const family = [...parts];
+    family[4] = "*";
+    return family.join("|");
+  }
+  return String(key || "").trim();
+}
+
+export function rentalLineKeysShareSegment(
+  a?: string | null,
+  b?: string | null,
+): boolean {
+  const left = String(a || "").trim();
+  const right = String(b || "").trim();
+  if (!left || !right) return false;
+  if (left === right) return true;
+  return rentalLineKeyFamily(left) === rentalLineKeyFamily(right);
+}

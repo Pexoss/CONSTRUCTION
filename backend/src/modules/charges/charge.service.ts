@@ -9,6 +9,7 @@ import { financialService } from "../financial/financial.service";
 import { transactionService } from "../transactions/transaction.service";
 import { formatDateBrNoTimezoneShift } from "../../shared/utils/date-display.util";
 import { formatCurrencyBr } from "../../shared/utils/money-display.util";
+import { formatCpfCnpjForDisplay } from "../../shared/utils/document.utils";
 import { resolveBillingTotal } from "../billings/billing.service";
 import { setBillingsDeadDebt } from "../../shared/utils/dead-debt-customers.util";
 
@@ -649,7 +650,7 @@ class ChargeService {
       doc.text(`Nome: ${customer?.name || "-"}`, left, y);
       y += 11;
       if (customer?.cpfCnpj) {
-        doc.text(`CNPJ / CPF: ${customer.cpfCnpj}`, left, y);
+        doc.text(`CNPJ / CPF: ${formatCpfCnpjForDisplay(customer.cpfCnpj)}`, left, y);
         y += 11;
       }
       if (customer?.phone) {

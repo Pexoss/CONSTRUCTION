@@ -1475,32 +1475,44 @@ const RentalDetailPage: React.FC = () => {
       return `${y}-${m}-${d}`;
     })();
     const scheduled = toDateInput(rental.dates?.returnScheduled);
-    const initial =
-      scheduled && scheduled > today && scheduled > plus30 ? scheduled : plus30;
+    const latestDraftEnd = billings
+      .filter((billing) => billing.status === "draft" && billing.periodEnd)
+      .map((billing) => String(billing.periodEnd).split("T")[0])
+      .filter(Boolean)
+      .sort()
+      .at(-1);
+    const candidates = [plus30, latestDraftEnd];
+    if (scheduled && scheduled > today) {
+      candidates.push(scheduled);
+    }
+    const initial = candidates
+      .filter((value): value is string => Boolean(value))
+      .sort()
+      .at(-1) || plus30;
     setFutureUntilDate(initial < today ? today : initial);
     setShowFutureBillingsModal(true);
   };
 
-  const handleGenerateFutureBillings = async () => {
-    if (!id || !futureUntilDate) {
+  const handleGenerateFutureBillings = async (untilDate = futureUntilDate) => {
+    if (!id || !untilDate) {
       toast.warning("Informe até que data os fechamentos devem ser gerados.");
       return;
     }
     try {
       const payload = await generateFutureBillingsMutation.mutateAsync(
-        futureUntilDate,
+        untilDate,
       );
       queryClient.invalidateQueries({ queryKey: ["rental-billings", id] });
       queryClient.invalidateQueries({ queryKey: ["rental", id] });
       queryClient.invalidateQueries({ queryKey: ["financial"] });
       const d = payload?.data;
-      if (d?.skipReason === "rental_not_active") {
+      const generated = (d?.created || 0) + (d?.promoted || 0);
+      if (generated === 0 && d?.skipReason === "rental_not_active") {
         toast.warning(
           "Só é possível gerar fechamentos futuros com o aluguel ativo ou em atraso.",
         );
         return;
       }
-      const generated = (d?.created || 0) + (d?.promoted || 0);
       if (generated > 0) {
         toast.success(
           `${generated} fechamento${generated === 1 ? "" : "s"} futuro${generated === 1 ? "" : "s"} disponível${generated === 1 ? "" : "eis"} para cobrança.`,
@@ -1629,6 +1641,9 @@ const RentalDetailPage: React.FC = () => {
         : "Não informado";
 
   const allReturned = rentalIsFullyReturnedAndOpen(rental);
+  const hasItemsPendingReturn =
+    rental.status !== "cancelled" &&
+    Boolean(rental.items?.some((item) => !item.returnActual));
 
   const getEntityId = (value: any) =>
     typeof value === "string"
@@ -3850,6 +3865,18 @@ const RentalDetailPage: React.FC = () => {
                 </div>
               </div>
             )}
+            {rental.status === "completed" && hasItemsPendingReturn ? (
+              <div
+                className="mb-6 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 dark:border-amber-700 dark:bg-amber-950/40"
+                role="status"
+              >
+                <p className="text-sm font-medium text-amber-950 dark:text-amber-100">
+                  Este aluguel está finalizado, mas ainda há itens para
+                  devolver. Use “Finalizar devolução deste item” em cada
+                  equipamento em campo.
+                </p>
+              </div>
+            ) : null}
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               {/* Cliente */}
@@ -4214,7 +4241,7 @@ const RentalDetailPage: React.FC = () => {
                                 )}
                             </div>
                           )}
-                          {!item.returnActual && (
+                          {!item.returnActual && rental.status !== "cancelled" ? (
                             <button
                               type="button"
                               onClick={() => handleAbrirFinalizacaoItem(item)}
@@ -4222,7 +4249,7 @@ const RentalDetailPage: React.FC = () => {
                             >
                               Finalizar devolução deste item
                             </button>
-                          )}
+                          ) : null}
                         </div>
                         <div className="text-right">
                           <div className="font-semibold text-gray-900 dark:text-white">
@@ -4569,8 +4596,8 @@ const RentalDetailPage: React.FC = () => {
                     type="button"
                     disabled={
                       generateFutureBillingsMutation.isPending ||
-                      rental.status === "completed" ||
-                      rental.status === "cancelled"
+                      rental.status === "cancelled" ||
+                      (rental.status === "completed" && !hasItemsPendingReturn)
                     }
                     onClick={openFutureBillingsModal}
                     className="text-xs px-3 py-1.5 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-700 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
@@ -4732,6 +4759,26 @@ const RentalDetailPage: React.FC = () => {
                               >
                                 Baixar PDF
                               </button>
+                              {canManageFinancial(user?.role) &&
+                              billing.status === "draft" ? (
+                                <button
+                                  type="button"
+                                  disabled={generateFutureBillingsMutation.isPending}
+                                  onClick={() => {
+                                    const until = String(billing.periodEnd || "")
+                                      .split("T")[0];
+                                    if (!until) return;
+                                    const ok = window.confirm(
+                                      "Gerar este fechamento previsto e deixá-lo disponível para cobrança?",
+                                    );
+                                    if (!ok) return;
+                                    void handleGenerateFutureBillings(until);
+                                  }}
+                                  className="text-xs text-emerald-700 dark:text-emerald-300 hover:underline disabled:opacity-50"
+                                >
+                                  Gerar fechamento
+                                </button>
+                              ) : null}
                               {canManageFinancial(user?.role) &&
                               billing.status !== "paid" &&
                               billing.status !== "cancelled" ? (
@@ -6627,9 +6674,10 @@ const RentalDetailPage: React.FC = () => {
                   <p className="text-sm text-gray-600 dark:text-gray-400">
                     Gera os ciclos completos (diário, semanal, quinzenal ou mensal)
                     até a data informada, já aprovados para cobrança e pagamento.
-                    Períodos que já tiverem fechamento não são duplicados. Depois
-                    dessa data, o sistema volta a criar fechamentos automaticamente
-                    a cada vencimento, até a devolução.
+                    Fechamentos previstos cujo período começa até essa data também
+                    passam a ficar cobráveis, mesmo se a devolução prevista no
+                    contrato já tiver passado e o equipamento ainda estiver em campo.
+                    Períodos já cobrados não são duplicados.
                   </p>
                   <div>
                     <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">

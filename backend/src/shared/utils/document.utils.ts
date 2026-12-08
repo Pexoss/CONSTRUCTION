@@ -53,10 +53,27 @@ export const isValidCpfCnpj = (value?: string | null): boolean => {
   return false;
 };
 
+/** CPF com 11 dígitos: 000.000.000-00. Sem 11 dígitos, devolve o valor original. */
+export const formatCpfForDisplay = (digitsRaw?: string | null): string => {
+  const d = normalizeDocument(digitsRaw);
+  if (d.length !== 11) return String(digitsRaw || "").trim();
+  return `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6, 9)}-${d.slice(9)}`;
+};
+
 /** CNPJ com 14 dígitos apenas; retorna string vazia se inválido. */
 export const formatCnpjForDisplay = (digitsRaw?: string | null): string => {
   const d = normalizeDocument(digitsRaw);
   if (d.length !== 14) return String(digitsRaw || "").trim();
   return `${d.slice(0, 2)}.${d.slice(2, 5)}.${d.slice(5, 8)}/${d.slice(8, 12)}-${d.slice(12)}`;
+};
+
+/** CPF (11) ou CNPJ (14) mascarado para PDF e listagens. */
+export const formatCpfCnpjForDisplay = (value?: string | null): string => {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  const digits = normalizeDocument(raw);
+  if (digits.length === 11) return formatCpfForDisplay(digits);
+  if (digits.length === 14) return formatCnpjForDisplay(digits);
+  return raw;
 };
 

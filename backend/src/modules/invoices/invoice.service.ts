@@ -6,11 +6,13 @@ import { Rental } from "../rentals/rental.model";
 import { Customer } from "../customers/customer.model";
 import { Company } from "../companies/company.model";
 import { Billing } from "../billings/billing.model";
+import { Charge } from "../charges/charge.model";
+import { ICharge } from "../charges/charge.types";
 import { IInvoice, InvoiceStatus } from "./invoice.types";
 import PDFDocument from "pdfkit";
 import { financialService } from "../financial/financial.service";
 import { transactionService } from "../transactions/transaction.service";
-import { normalizeDocument, isValidCnpj, formatCnpjForDisplay } from "../../shared/utils/document.utils";
+import { normalizeDocument, isValidCnpj, formatCnpjForDisplay, formatCpfCnpjForDisplay } from "../../shared/utils/document.utils";
 import { allocateNextInvoiceSequenceNumber } from "./invoice.sequence.util";
 import { mergeInvoiceIssuerFilter } from "./invoiceIssuerQuery.util";
 import { formatPaymentMethodLabel } from "../../shared/utils/payment-method.util";
@@ -63,6 +65,40 @@ const RENTAL_TYPE_PT_LABEL: Record<string, string> = {
   biweekly: "Quinzenal",
   monthly: "Mensal",
 };
+
+function latestChargePaymentDate(charges: Array<Pick<ICharge, "payments">>): Date | undefined {
+  let best: Date | undefined;
+  for (const charge of charges) {
+    for (const payment of charge.payments || []) {
+      if (!payment?.paidAt) continue;
+      const paidAt = new Date(payment.paidAt);
+      if (!Number.isFinite(paidAt.getTime())) continue;
+      if (!best || paidAt.getTime() > best.getTime()) best = paidAt;
+    }
+  }
+  return best;
+}
+
+async function findInvoiceRelatedCharges(
+  companyId: string,
+  invoice: IInvoice,
+): Promise<ICharge[]> {
+  const clauses: Record<string, unknown>[] = [];
+  if (Array.isArray(invoice.chargeIds) && invoice.chargeIds.length > 0) {
+    clauses.push({ _id: { $in: invoice.chargeIds } });
+  }
+  if (Array.isArray(invoice.billingIds) && invoice.billingIds.length > 0) {
+    clauses.push({ billingIds: { $in: invoice.billingIds } });
+  }
+  if (clauses.length === 0) return [];
+  return Charge.find({
+    companyId,
+    status: { $ne: "cancelled" },
+    ...(clauses.length === 1 ? clauses[0] : { $or: clauses }),
+  })
+    .select("status payments")
+    .lean();
+}
 
 const LEGACY_INVOICE_PERIOD_REGEX = /\((\d{2}\/\d{2}\/\d{4})\s*a\s*(\d{2}\/\d{2}\/\d{4})\)/;
 
@@ -848,6 +884,16 @@ class InvoiceService {
 
     const pdfRows = await this.buildInvoicePdfRows(companyId, invoice);
 
+    const relatedCharges = await findInvoiceRelatedCharges(companyId, invoice);
+    const chargePaidForReceipt =
+      relatedCharges.length > 0 && relatedCharges.every((charge) => charge.status === "paid");
+    const chargePaidAt = chargePaidForReceipt
+      ? latestChargePaymentDate(relatedCharges)
+      : undefined;
+    const chargePaidAtLabel = chargePaidAt
+      ? formatDateBrNoTimezoneShift(chargePaidAt)
+      : "";
+
     const issuerDisplay = issuerCnpjDisplayForPdf(invoice, company);
     const headerBrandLines = [...INVOICE_HEADER_BRAND_LINES.slice(0, -1), `CNPJ ${issuerDisplay}`];
     const footerPixLine = `Chave PIX: CNPJ ${issuerDisplay}`;
@@ -927,6 +973,13 @@ class InvoiceService {
         ry,
         { width: colRightW, align: "right" },
       );
+      if (chargePaidAtLabel) {
+        ry = doc.y + 5;
+        doc.text(`Pagamento: ${chargePaidAtLabel}`, colRightX, ry, {
+          width: colRightW,
+          align: "right",
+        });
+      }
       ry = doc.y + 4;
       const yRightBottom = ry;
 
@@ -946,7 +999,7 @@ class InvoiceService {
       doc.text(`Razão Social / Nome: ${customer?.name || "—"}`, left, y);
       y += 11;
       if (customer?.cpfCnpj) {
-        doc.text(`CNPJ / CPF: ${customer.cpfCnpj}`, left, y);
+        doc.text(`CNPJ / CPF: ${formatCpfCnpjForDisplay(customer.cpfCnpj)}`, left, y);
         y += 11;
       }
       if (custAddr.line1) {
@@ -1121,7 +1174,7 @@ class InvoiceService {
         y = doc.y + 8;
       }
 
-      if (invoice.status === "paid") {
+      if (chargePaidForReceipt) {
         doc.fillColor("#000000");
         y += 10;
         if (y > 700) {
@@ -1131,6 +1184,12 @@ class InvoiceService {
         doc.font("Helvetica-Bold").fontSize(8).text("RECEBI(EMOS) AS LOCAÇÕES CONSTANTES NESTA FATURA", left, y, {
           width: pageW,
         });
+        if (chargePaidAtLabel) {
+          y = doc.y + 4;
+          doc.font("Helvetica").fontSize(8).text(`Data do pagamento: ${chargePaidAtLabel}`, left, y, {
+            width: pageW,
+          });
+        }
         y += 20;
         doc.moveTo(left, y).lineTo(right, y).stroke();
         y += 20;

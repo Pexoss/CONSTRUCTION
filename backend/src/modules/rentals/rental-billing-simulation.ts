@@ -180,9 +180,6 @@ export function simulateAdvancePeriodicClosures(
   const returnActual = item.returnActual
     ? normalizeDateForBilling(item.returnActual)
     : null;
-  const returnScheduled = item.returnScheduled
-    ? normalizeDateForBilling(item.returnScheduled)
-    : null;
 
   let lastBillingDate = item.lastBillingDate
     ? normalizeDateForBilling(item.lastBillingDate)
@@ -222,9 +219,6 @@ export function simulateAdvancePeriodicClosures(
     generated < MAX_ADVANCE_PERIODS
   ) {
     if (returnActual && periodStart.getTime() > returnActual.getTime()) {
-      break;
-    }
-    if (returnScheduled && periodStart.getTime() > returnScheduled.getTime()) {
       break;
     }
     out.push({

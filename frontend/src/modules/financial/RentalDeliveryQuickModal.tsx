@@ -159,7 +159,7 @@ export const RentalDeliveryQuickModal: React.FC<Props> = ({ rentalId, onClose })
                             : " · Pendente de devolução"}
                         </p>
                       </div>
-                      {!done && (
+                      {!done && status !== "cancelled" && (
                         <button
                           type="button"
                           disabled={closeItemMutation.isPending}
@@ -185,7 +185,7 @@ export const RentalDeliveryQuickModal: React.FC<Props> = ({ rentalId, onClose })
               </ul>
 
               <div className="pt-2 border-t border-gray-200 dark:border-gray-700">
-                {status === "ready_to_close" && (
+                {status === "ready_to_close" && allItemsReturned && (
                   <button
                     type="button"
                     disabled={closeRentalMutation.isPending}
@@ -210,8 +210,13 @@ export const RentalDeliveryQuickModal: React.FC<Props> = ({ rentalId, onClose })
                     finalização completa aqui ou naquela tela.
                   </p>
                 )}
-                {status === "completed" && (
+                {status === "completed" && allItemsReturned && (
                   <p className="text-sm text-gray-600 dark:text-gray-300">Este aluguel já está finalizado.</p>
+                )}
+                {status === "completed" && !allItemsReturned && (
+                  <p className="text-xs text-amber-800 dark:text-amber-200">
+                    Aluguel finalizado, mas ainda há itens em campo. Registre as devoluções acima.
+                  </p>
                 )}
               </div>
             </>
