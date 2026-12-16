@@ -13,9 +13,12 @@ import { billingService } from "../billings/billing.service";
 import { customerService } from "../customers/customer.service";
 import {
   billingMatchesBoardFilters,
+  CANCELLED_FILTER_PARAM,
+  CANCELLED_FILTER_VALUE,
   DEAD_DEBT_FILTER_PARAM,
   DEAD_DEBT_FILTER_VALUE,
   FinancialBoardUrlFilters,
+  isCancelledOnlyFromSearchParams,
   isDeadDebtOnlyFromSearchParams,
   isWithoutChargeOnlyFromSearchParams,
   WITHOUT_CHARGE_FILTER_PARAM,
@@ -282,13 +285,19 @@ const billingHasInvoiceLink = (billing: any): boolean =>
   resolveLinkedDocumentId(billing?.invoiceId) != null ||
   billing?.financialStage === "invoiced";
 
-const isBillingEligibleForCharge = (billing: any): boolean =>
-  billing?.financialStage === "pending" &&
-  billing?.status !== "paid" &&
-  billing?.status !== "cancelled" &&
-  !resolveLinkedDocumentId(billing?.chargeId) &&
-  !billingHasInvoiceLink(billing) &&
-  getBillingOutstanding(billing) > 0.01;
+const isBillingEligibleForCharge = (billing: any): boolean => {
+  const stage = String(billing?.financialStage || "pending");
+  const stageAllowsCharge =
+    stage === "pending" || stage === "charge" || stage === "";
+  return (
+    stageAllowsCharge &&
+    billing?.status !== "paid" &&
+    billing?.status !== "cancelled" &&
+    !resolveLinkedDocumentId(billing?.chargeId) &&
+    !billingHasInvoiceLink(billing) &&
+    getBillingOutstanding(billing) > 0.01
+  );
+};
 
 const canMarkAsDeadDebt = (status?: string): boolean =>
   status !== "paid" && status !== "cancelled";
@@ -462,6 +471,7 @@ const FinancialCenterPage: React.FC = () => {
   const periodEndFilter = searchParams.get("end") || "";
   const withoutChargeOnlyFilter = isWithoutChargeOnlyFromSearchParams(searchParams);
   const deadDebtOnlyFilter = isDeadDebtOnlyFromSearchParams(searchParams);
+  const cancelledOnlyFilter = isCancelledOnlyFromSearchParams(searchParams);
   const emitenteInvoiceBoardFilter = searchParams.get("emitente") || "";
 
   const [invoiceBillingIssuerForCreate, setInvoiceBillingIssuerForCreate] = useState<string>("");
@@ -480,9 +490,10 @@ const FinancialCenterPage: React.FC = () => {
   const filterParamsBillings: FinancialBoardUrlFilters = useMemo(
     () => ({
       ...filterParamsShared,
-      withoutChargeOnly: withoutChargeOnlyFilter,
+      withoutChargeOnly: cancelledOnlyFilter ? false : withoutChargeOnlyFilter,
+      cancelledOnly: cancelledOnlyFilter,
     }),
-    [filterParamsShared, withoutChargeOnlyFilter],
+    [filterParamsShared, withoutChargeOnlyFilter, cancelledOnlyFilter],
   );
 
   const updateFilterParam = (key: string, value: string) => {
@@ -585,9 +596,44 @@ const FinancialCenterPage: React.FC = () => {
   });
   const boardData = boardQuery.data?.data;
 
-  const billings = useMemo(() => boardData?.billings || [], [boardData]);
   const charges = useMemo(() => boardData?.charges || [], [boardData]);
   const invoices = useMemo(() => boardData?.invoices || [], [boardData]);
+  const billings = useMemo(() => {
+    const raw = boardData?.billings || [];
+    const cancelledChargeIds = new Set(
+      charges
+        .filter((charge: any) => charge?.status === "cancelled")
+        .map((charge: any) => String(charge._id)),
+    );
+    const cancelledInvoiceIds = new Set(
+      invoices
+        .filter((invoice: any) => invoice?.status === "cancelled")
+        .map((invoice: any) => String(invoice._id)),
+    );
+    if (!cancelledChargeIds.size && !cancelledInvoiceIds.size) {
+      return raw;
+    }
+    return raw.map((bill: any) => {
+      const chargeId = resolveLinkedDocumentId(bill.chargeId);
+      const invoiceId = resolveLinkedDocumentId(bill.invoiceId);
+      const dropCharge = Boolean(chargeId && cancelledChargeIds.has(chargeId));
+      const dropInvoice = Boolean(invoiceId && cancelledInvoiceIds.has(invoiceId));
+      if (!dropCharge && !dropInvoice) return bill;
+      const stage = String(bill.financialStage || "pending");
+      const nextStage =
+        dropInvoice && stage === "invoiced"
+          ? "pending"
+          : dropCharge && (stage === "charge" || stage === "")
+            ? "pending"
+            : bill.financialStage;
+      return {
+        ...bill,
+        chargeId: dropCharge ? null : bill.chargeId,
+        invoiceId: dropInvoice ? null : bill.invoiceId,
+        financialStage: nextStage,
+      };
+    });
+  }, [boardData, charges, invoices]);
 
   const {
     data: boardCustomersCatalog,
@@ -697,6 +743,8 @@ const FinancialCenterPage: React.FC = () => {
     onSuccess: async (_result, { chargeId }) => {
       toast.success("Baixa registrada com sucesso.");
       await queryClient.invalidateQueries({ queryKey: ["financial-board"] });
+      queryClient.invalidateQueries({ queryKey: ["rentals"] });
+      queryClient.invalidateQueries({ queryKey: ["rental"] });
       const boardResult = await queryClient.fetchQuery({
         queryKey: financialBoardQueryKey,
         queryFn: fetchFinancialBoard,
@@ -916,8 +964,12 @@ const FinancialCenterPage: React.FC = () => {
   const cancelChargeMutation = useMutation({
     mutationFn: (chargeId: string) => chargeService.cancel(chargeId),
     onSuccess: () => {
-      toast.success("Cobrança cancelada.");
+      toast.success("Cobrança cancelada. Os fechamentos voltaram para a lista e podem entrar em outra cobrança.");
+      setChargeModal(null);
+      setChargeModalBillingsEditMode(false);
       queryClient.invalidateQueries({ queryKey: ["financial-board"] });
+      queryClient.invalidateQueries({ queryKey: ["billings"] });
+      queryClient.invalidateQueries({ queryKey: ["charges"] });
     },
     onError: (error: any) => toast.error(error?.response?.data?.message || "Falha ao cancelar cobrança."),
   });
@@ -1009,7 +1061,12 @@ const FinancialCenterPage: React.FC = () => {
 
   const filteredCharges = useMemo(() => {
     return charges.filter((charge: any) => {
-      if (chargeStatusFilter && String(charge.status || "") !== chargeStatusFilter) {
+      const chargeStatus = String(charge.status || "");
+      if (cancelledOnlyFilter) {
+        if (chargeStatus !== "cancelled") return false;
+      } else if (chargeStatusFilter) {
+        if (chargeStatus !== chargeStatusFilter) return false;
+      } else if (chargeStatus === "cancelled") {
         return false;
       }
       const chargeCustomerId = String(charge.customerId?._id || charge.customerId || "");
@@ -1021,8 +1078,9 @@ const FinancialCenterPage: React.FC = () => {
     });
   }, [
     charges,
-    chargeStatusFilter,
-    customerFilter,
+      chargeStatusFilter,
+      cancelledOnlyFilter,
+      customerFilter,
     itemFilter,
     obraFilter,
     periodStartFilter,
@@ -1032,6 +1090,12 @@ const FinancialCenterPage: React.FC = () => {
 
   const filteredInvoices = useMemo(() => {
     return invoices.filter((invoice: any) => {
+      const invoiceStatus = String(invoice.status || "");
+      if (cancelledOnlyFilter) {
+        if (invoiceStatus !== "cancelled") return false;
+      } else if (invoiceStatus === "cancelled") {
+        return false;
+      }
       const invoiceCustomerId = String(invoice.customerId?._id || invoice.customerId || "");
       const customerMatches = !customerFilter || invoiceCustomerId === customerFilter;
       if (!customerMatches) return false;
@@ -1039,7 +1103,16 @@ const FinancialCenterPage: React.FC = () => {
       if (!relatedBillings.length) return !itemFilter && !obraFilter && !periodStartFilter && !periodEndFilter;
       return relatedBillings.some((billing: any) => billingMatchesGlobalFilter(billing));
     });
-  }, [invoices, customerFilter, itemFilter, obraFilter, periodStartFilter, periodEndFilter, billingMatchesGlobalFilter]);
+  }, [
+    invoices,
+    cancelledOnlyFilter,
+    customerFilter,
+    itemFilter,
+    obraFilter,
+    periodStartFilter,
+    periodEndFilter,
+    billingMatchesGlobalFilter,
+  ]);
 
   const refreshChargeModalFromBoard = useCallback(
     async (chargeId: string) => {
@@ -1647,6 +1720,24 @@ const FinancialCenterPage: React.FC = () => {
             <input
               type="checkbox"
               className="rounded border-gray-300"
+              checked={cancelledOnlyFilter}
+              onChange={(e) => {
+                const next = new URLSearchParams(searchParams);
+                if (e.target.checked) {
+                  next.set(CANCELLED_FILTER_PARAM, CANCELLED_FILTER_VALUE);
+                  next.set(WITHOUT_CHARGE_FILTER_PARAM, "0");
+                } else {
+                  next.delete(CANCELLED_FILTER_PARAM);
+                }
+                setSearchParams(next, { replace: true });
+              }}
+            />
+            <span>Só cancelados (escondidos da listagem do dia a dia)</span>
+          </label>
+          <label className="mt-4 flex items-center gap-2 text-sm cursor-pointer select-none">
+            <input
+              type="checkbox"
+              className="rounded border-gray-300"
               checked={deadDebtOnlyFilter}
               onChange={(e) => {
                 const next = new URLSearchParams(searchParams);
@@ -1698,6 +1789,15 @@ const FinancialCenterPage: React.FC = () => {
           </div>
         </details>
 
+        {cancelledOnlyFilter ? (
+          <div
+            role="status"
+            className="rounded-lg border border-gray-300 bg-gray-50 px-4 py-3 text-sm text-gray-800 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
+          >
+            Exibindo só registros <strong>cancelados</strong>. Para voltar ao dia a dia,
+            desmarque o filtro.
+          </div>
+        ) : null}
         {deadDebtOnlyFilter ? (
           <div
             role="status"
@@ -1731,6 +1831,27 @@ const FinancialCenterPage: React.FC = () => {
             <button
               type="button"
               className={`ml-auto px-3 py-1.5 rounded-md text-sm font-medium ${
+                cancelledOnlyFilter
+                  ? "bg-gray-800 text-white dark:bg-gray-200 dark:text-gray-900"
+                  : "border border-gray-300 text-gray-700 dark:border-gray-600 dark:text-gray-200"
+              }`}
+              onClick={() => {
+                const next = new URLSearchParams(searchParams);
+                if (cancelledOnlyFilter) {
+                  next.delete(CANCELLED_FILTER_PARAM);
+                } else {
+                  next.set(CANCELLED_FILTER_PARAM, CANCELLED_FILTER_VALUE);
+                  next.set(WITHOUT_CHARGE_FILTER_PARAM, "0");
+                }
+                setSearchParams(next, { replace: true });
+              }}
+              title="Mostrar só fechamentos, cobranças e faturas cancelados"
+            >
+              Cancelados
+            </button>
+            <button
+              type="button"
+              className={`px-3 py-1.5 rounded-md text-sm font-medium ${
                 deadDebtOnlyFilter
                   ? "bg-amber-600 text-white"
                   : "border border-amber-400 text-amber-800 dark:text-amber-200"
@@ -2124,7 +2245,7 @@ const FinancialCenterPage: React.FC = () => {
                   onChange={(e) => setChargeStatusFilter(e.target.value)}
                   className="w-full border border-gray-300 dark:border-gray-600 rounded-md px-2 py-2 text-sm bg-white dark:bg-gray-900"
                 >
-                  <option value="">Todos</option>
+                  <option value="">Todos (sem cancelados)</option>
                   {Object.entries(chargeStatusLabel).map(([value, label]) => (
                     <option key={value} value={value}>
                       {label}
@@ -3187,7 +3308,7 @@ const FinancialCenterPage: React.FC = () => {
                         className="px-4 py-2 border border-red-300 text-red-600 dark:border-red-800 dark:text-red-400 rounded-lg text-sm font-medium hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-50 disabled:cursor-not-allowed"
                         onClick={() => {
                           const ok = window.confirm(
-                            "Tem certeza que deseja cancelar esta cobrança?\n\nEla deixará de constar como ativa; os vínculos com os fechamentos serão atualizados conforme as regras do sistema.",
+                            "Tem certeza que deseja cancelar esta cobrança?\n\nOs fechamentos voltam para a lista e poderão ser incluídos em outra cobrança.",
                           );
                           if (!ok) return;
                           cancelChargeMutation.mutate(chargeModal._id);

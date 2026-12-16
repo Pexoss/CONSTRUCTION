@@ -27,6 +27,7 @@ import {
   parseCalendarDate,
 } from "../../shared/utils/date-display.util";
 import { formatCurrencyBr } from "../../shared/utils/money-display.util";
+import { tryCompleteRentalsByIds } from "../rentals/rental-auto-complete.util";
 
 const ISS_MUNICIPAL_NOTE =
   "A empresa abaixo identificada está dispensada de emitir documento fiscal de Serviços quando tributada pelo anexo III, tendo deduzido a parcela do ISS, conforme inciso V do parágrafo 4º do artigo 18 da Lei Complementar nº 123/2006.";
@@ -688,6 +689,15 @@ class InvoiceService {
           paymentMethod: invoice.paymentMethod,
         },
         String(invoice.createdBy),
+      );
+
+      const billingsForComplete = await Billing.find({
+        _id: { $in: invoice.billingIds || [] },
+        companyId,
+      }).select("rentalId");
+      await tryCompleteRentalsByIds(
+        companyId,
+        billingsForComplete.map((billing) => billing.rentalId),
       );
     }
 

@@ -4,6 +4,7 @@ import mongoose from "mongoose";
 import PDFDocument from "pdfkit";
 import { Billing } from "../billings/billing.model";
 import { Charge } from "./charge.model";
+import { Invoice } from "../invoices/invoice.model";
 import { ICharge } from "./charge.types";
 import { financialService } from "../financial/financial.service";
 import { transactionService } from "../transactions/transaction.service";
@@ -12,6 +13,8 @@ import { formatCurrencyBr } from "../../shared/utils/money-display.util";
 import { formatCpfCnpjForDisplay } from "../../shared/utils/document.utils";
 import { resolveBillingTotal } from "../billings/billing.service";
 import { setBillingsDeadDebt } from "../../shared/utils/dead-debt-customers.util";
+import { tryCompleteRentalsByIds } from "../rentals/rental-auto-complete.util";
+import { IBilling } from "../billings/billing.types";
 
 const DOC_HEADER_BRAND_LINES = [
   "ALUGUE EQUIPAMENTOS PARA CONSTRUÇÃO CIVIL",
@@ -85,6 +88,12 @@ class ChargeService {
         billings = [...billings, ...eligibleServiceBillings];
       }
     }
+
+    await this.releaseStaleChargeInvoiceLinks(companyId, billings);
+    billings = await Billing.find({
+      _id: { $in: billings.map((billing) => billing._id) },
+      companyId,
+    });
 
     const customerId = String(billings[0].customerId);
     for (const bill of billings) {
@@ -303,6 +312,11 @@ class ChargeService {
       paymentMethod: data.paymentMethod,
     }, userId);
 
+    await tryCompleteRentalsByIds(
+      companyId,
+      billings.map((billing) => billing.rentalId),
+    );
+
     return charge;
   }
 
@@ -443,6 +457,45 @@ class ChargeService {
     await charge.save();
   }
 
+  private async releaseStaleChargeInvoiceLinks(
+    companyId: string,
+    billings: IBilling[],
+  ): Promise<void> {
+    const staleIds: Array<mongoose.Types.ObjectId | string> = [];
+    for (const bill of billings) {
+      let stale = false;
+      if (bill.chargeId) {
+        const linkedCharge = await Charge.findOne({
+          _id: bill.chargeId,
+          companyId,
+        }).select("status");
+        if (!linkedCharge || linkedCharge.status === "cancelled") {
+          stale = true;
+        }
+      }
+      if (bill.invoiceId) {
+        const linkedInvoice = await Invoice.findOne({
+          _id: bill.invoiceId,
+          companyId,
+        }).select("status");
+        if (!linkedInvoice || linkedInvoice.status === "cancelled") {
+          stale = true;
+        }
+      }
+      if (stale) {
+        staleIds.push(bill._id);
+      }
+    }
+    if (staleIds.length) {
+      await financialService.releaseBillingsFromCharge(
+        companyId,
+        "unused",
+        staleIds,
+        { idsOnly: true },
+      );
+    }
+  }
+
   async cancelCharge(companyId: string, chargeId: string, isAdmin: boolean) {
     if (!isAdmin) {
       throw new Error("Apenas administrador pode cancelar cobrança");
@@ -455,9 +508,23 @@ class ChargeService {
     charge.status = "cancelled";
     await charge.save();
 
-    await Billing.updateMany(
-      { _id: { $in: charge.billingIds }, companyId, status: { $ne: "paid" } },
-      { $set: { chargeId: null, financialStage: "pending", governance: "charge" } },
+    const billingIds = charge.billingIds || [];
+    await financialService.releaseBillingsFromCharge(
+      companyId,
+      charge._id,
+      billingIds,
+    );
+
+    await Invoice.updateMany(
+      {
+        companyId,
+        status: { $nin: ["paid", "cancelled"] },
+        $or: [
+          { chargeIds: charge._id },
+          ...(billingIds.length ? [{ billingIds: { $in: billingIds } }] : []),
+        ],
+      },
+      { $set: { status: "cancelled" } },
     );
 
     return charge;
@@ -514,9 +581,11 @@ class ChargeService {
         }
 
         if (removedIds.length > 0) {
-          await Billing.updateMany(
-            { _id: { $in: removedIds }, companyId, status: { $ne: "paid" } },
-            { $set: { chargeId: null, financialStage: "pending", governance: "charge" } },
+          await financialService.releaseBillingsFromCharge(
+            companyId,
+            charge._id,
+            removedIds,
+            { idsOnly: true },
           );
         }
 

@@ -430,8 +430,6 @@ const RentalDetailPage: React.FC = () => {
   const [newStatusAluguel, setNewStatusAluguel] = useState<RentalStatus | null>(
     null,
   );
-  const [showConfirmFinalClosure, setShowConfirmFinalClosure] = useState(false);
-  const [loadingConfirmClosure, setLoadingConfirmClosure] = useState(false);
 
   const [closePreview] = useState<{
     originalTotal: number;
@@ -1388,34 +1386,6 @@ const RentalDetailPage: React.FC = () => {
       return false;
     }
     return updated.items.every((item) => Boolean(item.returnActual));
-  };
-
-  const offerFinalizeIfAllReturned = (updated?: Rental | null) => {
-    if (rentalIsFullyReturnedAndOpen(updated)) {
-      setShowConfirmFinalClosure(true);
-    }
-  };
-
-  const confirmFinalClosure = async () => {
-    if (!id) return;
-
-    setLoadingConfirmClosure(true);
-    try {
-      await rentalService.confirmRentalClosure(id);
-
-      queryClient.invalidateQueries({ queryKey: ["rental", id] });
-      queryClient.invalidateQueries({ queryKey: ["rentals"] });
-      queryClient.invalidateQueries({ queryKey: ["items"] });
-      queryClient.invalidateQueries({ queryKey: ["inventory"] });
-
-      setShowConfirmFinalClosure(false);
-      toast.success("Aluguel finalizado com sucesso!");
-    } catch (err: any) {
-      toast.error(err.response?.data?.message || "Erro ao finalizar aluguel");
-      console.error(err);
-    } finally {
-      setLoadingConfirmClosure(false);
-    }
   };
 
   const confirmarFinalizacao = async () => {
@@ -3789,15 +3759,11 @@ const RentalDetailPage: React.FC = () => {
                   </svg>
                   Editar informações
                 </button>
-                {allReturned && (
-                  <button
-                    type="button"
-                    onClick={() => setShowConfirmFinalClosure(true)}
-                    className="inline-flex items-center justify-center px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-sm font-medium shadow-sm hover:shadow transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-emerald-500"
-                  >
-                    Finalizar aluguel
-                  </button>
-                )}
+                {allReturned ? (
+                  <span className="inline-flex items-center px-3 py-2 rounded-lg text-xs font-medium bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800">
+                    Devolução concluída — aguardando pagamentos
+                  </span>
+                ) : null}
                 {(rental.status === "reserved" ||
                   rental.status === "active" ||
                   rental.status === "overdue" ||
@@ -3852,17 +3818,9 @@ const RentalDetailPage: React.FC = () => {
                 role="status"
               >
                 <p className="text-sm font-medium text-emerald-900 dark:text-emerald-100">
-                  Todos os itens estão devolvidos. Deseja finalizar o aluguel?
+                  Todos os itens foram devolvidos. O aluguel será finalizado automaticamente
+                  quando todos os fechamentos e cobranças estiverem pagos.
                 </p>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowConfirmFinalClosure(true)}
-                    className="inline-flex items-center justify-center px-4 py-2 rounded-lg text-sm font-medium bg-emerald-600 hover:bg-emerald-700 text-white"
-                  >
-                    Sim, finalizar
-                  </button>
-                </div>
               </div>
             )}
             {rental.status === "completed" && hasItemsPendingReturn ? (
@@ -6445,7 +6403,7 @@ const RentalDetailPage: React.FC = () => {
                         Boolean(closeItemBillingRentalType) ||
                         Boolean(additionalPayload.additionalAmount);
 
-                      const returnResult = useReturnsEndpoint
+                      useReturnsEndpoint
                         ? await rentalService.returnRentalItems(id, {
                             returnDate: returnDateIso,
                             ...(informativeReturnDatePayload
@@ -6524,7 +6482,6 @@ const RentalDetailPage: React.FC = () => {
                       toast.success(
                         "Devolução processada. O fechamento foi gerado e já pode ser vinculado a uma cobrança no Financeiro.",
                       );
-                      offerFinalizeIfAllReturned(returnResult.data);
                     } catch (err: unknown) {
                       const message =
                         (err as { response?: { data?: { message?: string } } })
@@ -6586,74 +6543,6 @@ const RentalDetailPage: React.FC = () => {
           </div>
         )}
 
-        {showConfirmFinalClosure && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-500/75 dark:bg-gray-900/75">
-            <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 shadow-xl p-6 w-full max-w-md">
-              <div className="flex items-center mb-4">
-                <div className="p-2 bg-green-100 dark:bg-green-900/30 rounded-lg mr-3">
-                  <svg
-                    className="w-5 h-5 text-green-600 dark:text-green-400"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
-                    />
-                  </svg>
-                </div>
-                <h2 className="text-lg font-semibold text-gray-900 dark:text-white">
-                  Finalizar aluguel?
-                </h2>
-              </div>
-
-              <p className="text-sm text-gray-600 dark:text-gray-300 mb-6">
-                Todos os itens estão devolvidos. Deseja finalizar o aluguel?
-              </p>
-
-              <div className="mt-6 flex justify-end gap-2">
-                <button
-                  onClick={() => setShowConfirmFinalClosure(false)}
-                  disabled={loadingConfirmClosure}
-                  className="px-4 py-2.5 border border-gray-300 dark:border-gray-600 rounded-lg text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-800 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-gray-500 disabled:opacity-50"
-                >
-                  Agora não
-                </button>
-                <button
-                  onClick={confirmFinalClosure}
-                  disabled={loadingConfirmClosure}
-                  className="px-4 py-2.5 bg-green-600 dark:bg-green-700 hover:bg-green-700 dark:hover:bg-green-600 text-white rounded-lg text-sm font-medium shadow-sm hover:shadow transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500 disabled:opacity-50 flex items-center gap-2"
-                >
-                  {loadingConfirmClosure && (
-                    <svg
-                      className="animate-spin h-4 w-4"
-                      fill="none"
-                      viewBox="0 0 24 24"
-                    >
-                      <circle
-                        className="opacity-25"
-                        cx="12"
-                        cy="12"
-                        r="10"
-                        stroke="currentColor"
-                        strokeWidth="4"
-                      />
-                      <path
-                        className="opacity-75"
-                        fill="currentColor"
-                        d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                      />
-                    </svg>
-                  )}
-                  {loadingConfirmClosure ? "Finalizando..." : "Sim, finalizar"}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
         {showFutureBillingsModal &&
           createPortal(
             <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-gray-500/75 dark:bg-gray-900/75 p-4">

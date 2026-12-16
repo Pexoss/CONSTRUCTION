@@ -4,10 +4,16 @@ import { foldAccents } from "../../utils/accentInsensitive";
 export const WITHOUT_CHARGE_FILTER_PARAM = "semcobranca";
 export const DEAD_DEBT_FILTER_PARAM = "divida";
 export const DEAD_DEBT_FILTER_VALUE = "morta";
+export const CANCELLED_FILTER_PARAM = "cancelados";
+export const CANCELLED_FILTER_VALUE = "1";
 
 export const isDeadDebtOnlyFromSearchParams = (
   params: URLSearchParams | { get: (key: string) => string | null },
 ): boolean => params.get(DEAD_DEBT_FILTER_PARAM) === DEAD_DEBT_FILTER_VALUE;
+
+export const isCancelledOnlyFromSearchParams = (
+  params: URLSearchParams | { get: (key: string) => string | null },
+): boolean => params.get(CANCELLED_FILTER_PARAM) === CANCELLED_FILTER_VALUE;
 
 /** Padrão da aba Fechamentos: só fechamentos sem cobrança (`semcobranca` ausente ou ≠ `0`). */
 export const isWithoutChargeOnlyFromSearchParams = (
@@ -22,6 +28,8 @@ export type FinancialBoardUrlFilters = {
   periodEnd: string;
   /** Apenas fechamentos ainda sem cobrança vinculada (`chargeId` vazio). */
   withoutChargeOnly?: boolean;
+  /** Só cancelados; no padrão eles ficam fora da listagem. */
+  cancelledOnly?: boolean;
 };
 
 export function billingMatchesBoardFilters(billing: any, f: FinancialBoardUrlFilters): boolean {
@@ -55,7 +63,18 @@ export function billingMatchesBoardFilters(billing: any, f: FinancialBoardUrlFil
   const hasChargeId = !!(billing.chargeId && String(billing.chargeId?._id || billing.chargeId || "").length);
   const matchesWithoutChargeOnly = !f.withoutChargeOnly || !hasChargeId;
 
-  return matchesCustomer && matchesItem && matchesObra && matchesPeriod && matchesWithoutChargeOnly;
+  const isCancelled =
+    billing.status === "cancelled" || billing.financialStage === "cancelled";
+  const matchesCancelled = f.cancelledOnly ? isCancelled : !isCancelled;
+
+  return (
+    matchesCustomer &&
+    matchesItem &&
+    matchesObra &&
+    matchesPeriod &&
+    matchesWithoutChargeOnly &&
+    matchesCancelled
+  );
 }
 
 export function groupBillingsByFinancialStage(billings: any[]) {

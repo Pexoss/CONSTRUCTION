@@ -514,6 +514,18 @@ const RentalsPage: React.FC = () => {
         </div>
       </div>
 
+      {filters.status === "cancelled" ? (
+        <div className="app-container mt-4">
+          <div
+            role="status"
+            className="rounded-lg border border-gray-300 bg-gray-50 px-4 py-3 text-sm text-gray-800 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
+          >
+            Mostrando só aluguéis <strong>cancelados</strong>. Use o status ou o
+            botão Cancelados para voltar ao dia a dia.
+          </div>
+        </div>
+      ) : null}
+
       {/* Filters */}
       <div className="app-container mt-4 sm:mt-6">
         <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-4">
@@ -554,13 +566,29 @@ const RentalsPage: React.FC = () => {
               }
               className="w-full sm:w-auto border border-gray-300 dark:border-gray-600 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-gray-400 focus:border-gray-400 dark:bg-gray-700 dark:text-white dark:focus:ring-gray-500 dark:focus:border-gray-500"
             >
-              <option value="">Todos os status</option>
+              <option value="">Todos (sem cancelados)</option>
               <option value="reserved">Reservado</option>
               <option value="active">Ativo</option>
               <option value="overdue">Atrasado</option>
               <option value="completed">Finalizado</option>
               <option value="cancelled">Cancelado</option>
             </select>
+            <button
+              type="button"
+              onClick={() =>
+                handleFilterChange(
+                  "status",
+                  filters.status === "cancelled" ? undefined : "cancelled",
+                )
+              }
+              className={`w-full sm:w-auto px-3 py-2 rounded-lg text-sm font-medium ${
+                filters.status === "cancelled"
+                  ? "bg-gray-800 text-white dark:bg-gray-200 dark:text-gray-900"
+                  : "border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300"
+              }`}
+            >
+              Cancelados
+            </button>
           </div>
         </div>
       </div>

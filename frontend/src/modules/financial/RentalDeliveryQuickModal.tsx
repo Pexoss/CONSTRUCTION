@@ -80,20 +80,6 @@ export const RentalDeliveryQuickModal: React.FC<Props> = ({ rentalId, onClose })
     },
   });
 
-  const closeRentalMutation = useMutation({
-    mutationFn: () => rentalService.closeRental(rentalId!),
-    onSuccess: () => {
-      toast.success("Aluguel finalizado com sucesso.");
-      queryClient.invalidateQueries({ queryKey: ["rental", rentalId] });
-      queryClient.invalidateQueries({ queryKey: ["financial-board"] });
-      queryClient.invalidateQueries({ queryKey: ["rentals"] });
-      onClose();
-    },
-    onError: (error: any) => {
-      toast.error(error?.response?.data?.message || "Não foi possível finalizar o aluguel.");
-    },
-  });
-
   if (!open) return null;
 
   const status = rental?.status;
@@ -185,29 +171,16 @@ export const RentalDeliveryQuickModal: React.FC<Props> = ({ rentalId, onClose })
               </ul>
 
               <div className="pt-2 border-t border-gray-200 dark:border-gray-700">
-                {status === "ready_to_close" && allItemsReturned && (
-                  <button
-                    type="button"
-                    disabled={closeRentalMutation.isPending}
-                    onClick={() => {
-                      if (
-                        window.confirm(
-                          "Confirma a finalização completa do aluguel? Todos os itens devem estar entregues.",
-                        )
-                      ) {
-                        closeRentalMutation.mutate();
-                      }
-                    }}
-                    className="w-full sm:w-auto px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-md text-sm disabled:opacity-50"
-                  >
-                    Finalizar aluguel (todas as devoluções concluídas)
-                  </button>
+                {allItemsReturned && status !== "completed" && status !== "cancelled" && (
+                  <p className="text-sm text-emerald-800 dark:text-emerald-200">
+                    Todos os itens foram devolvidos. O aluguel será finalizado automaticamente quando todos os
+                    fechamentos e cobranças estiverem pagos.
+                  </p>
                 )}
                 {status && status !== "ready_to_close" && status !== "completed" && !allItemsReturned && (
                   <p className="text-xs text-gray-500 dark:text-gray-400">
-                    Finalize a devolução de cada item acima. Quando todos estiverem devolvidos, o status poderá avançar
-                    para &quot;Pronto para fechamento&quot; na página do aluguel; então você poderá usar o botão de
-                    finalização completa aqui ou naquela tela.
+                    Finalize a devolução de cada item acima. Quando todos estiverem devolvidos e os fechamentos
+                    e cobranças pagos, o aluguel será finalizado automaticamente.
                   </p>
                 )}
                 {status === "completed" && allItemsReturned && (

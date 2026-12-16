@@ -6,8 +6,11 @@ import { features } from "../../config/features";
 import { financialService } from "./financial.service";
 import {
   billingMatchesBoardFilters,
+  CANCELLED_FILTER_PARAM,
+  CANCELLED_FILTER_VALUE,
   groupBillingsByFinancialStage,
   FinancialBoardUrlFilters,
+  isCancelledOnlyFromSearchParams,
 } from "./financialBoardFilters";
 import { formatCurrencyBr } from "../../utils/formatters";
 
@@ -29,6 +32,7 @@ const FinancialKanbanDashboardPage: React.FC = () => {
   const obraFilter = searchParams.get("obra") || "";
   const periodStartFilter = searchParams.get("start") || "";
   const periodEndFilter = searchParams.get("end") || "";
+  const cancelledOnlyFilter = isCancelledOnlyFromSearchParams(searchParams);
 
   const filterParams: FinancialBoardUrlFilters = useMemo(
     () => ({
@@ -37,8 +41,16 @@ const FinancialKanbanDashboardPage: React.FC = () => {
       obraText: obraFilter,
       periodStart: periodStartFilter,
       periodEnd: periodEndFilter,
+      cancelledOnly: cancelledOnlyFilter,
     }),
-    [customerFilter, itemFilter, obraFilter, periodStartFilter, periodEndFilter],
+    [
+      customerFilter,
+      itemFilter,
+      obraFilter,
+      periodStartFilter,
+      periodEndFilter,
+      cancelledOnlyFilter,
+    ],
   );
 
   const updateFilterParam = (key: string, value: string) => {
@@ -144,7 +156,23 @@ const FinancialKanbanDashboardPage: React.FC = () => {
               className="border rounded-md px-2 py-2 text-sm dark:bg-gray-900 dark:border-gray-600"
             />
           </div>
-          <div className="mt-3">
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button
+              type="button"
+              className={`px-3 py-1.5 rounded-md text-sm font-medium ${
+                cancelledOnlyFilter
+                  ? "bg-gray-800 text-white"
+                  : "border border-gray-300 dark:border-gray-600 text-sm"
+              }`}
+              onClick={() => {
+                const next = new URLSearchParams(searchParams);
+                if (cancelledOnlyFilter) next.delete(CANCELLED_FILTER_PARAM);
+                else next.set(CANCELLED_FILTER_PARAM, CANCELLED_FILTER_VALUE);
+                setSearchParams(next, { replace: true });
+              }}
+            >
+              Cancelados
+            </button>
             <button
               type="button"
               onClick={() => setSearchParams({}, { replace: true })}
@@ -161,7 +189,11 @@ const FinancialKanbanDashboardPage: React.FC = () => {
         )}
 
         <div className="grid grid-cols-1 lg:grid-cols-4 gap-4">
-          {Object.entries(columns).map(([stage, items]) => (
+          {Object.entries(columns)
+            .filter(([stage]) =>
+              cancelledOnlyFilter ? stage === "cancelled" : stage !== "cancelled",
+            )
+            .map(([stage, items]) => (
             <div key={stage} className="border rounded-md p-3 bg-gray-50 dark:bg-gray-900/40">
               <h3 className="font-semibold mb-3">{stageLabel[stage] || stage}</h3>
               <div className="space-y-2">

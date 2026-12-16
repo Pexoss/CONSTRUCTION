@@ -56,6 +56,12 @@ import {
 } from "../../shared/utils/document.utils";
 import { Billing } from "../billings/billing.model";
 import { Charge } from "../charges/charge.model";
+import {
+  rentalFinancialsAreSettled,
+  rentalHasAllItemsReturned,
+  tryCompleteRentalIfReturnedAndSettled as completeRentalIfReturnedAndSettled,
+  tryCompleteRentalsByIds as completeRentalsByIds,
+} from "./rental-auto-complete.util";
 import { Invoice } from "../invoices/invoice.model";
 import {
   asIdString,
@@ -2495,6 +2501,37 @@ class RentalService {
     }
   }
 
+  private rentalHasAllItemsReturned(rental: IRental): boolean {
+    return rentalHasAllItemsReturned(rental);
+  }
+
+  private async rentalFinancialsAreSettled(
+    companyId: string,
+    rentalId: string,
+  ): Promise<boolean> {
+    return rentalFinancialsAreSettled(companyId, rentalId);
+  }
+
+  /**
+   * Finaliza sozinho quando todos os itens foram devolvidos e não há
+   * fechamento/cobrança em aberto. Caso contrário, só marca pronto para fechar.
+   */
+  async tryCompleteRentalIfReturnedAndSettled(
+    companyId: string,
+    rentalId: string,
+    _userId?: string,
+  ): Promise<IRental | null> {
+    return completeRentalIfReturnedAndSettled(companyId, rentalId);
+  }
+
+  async tryCompleteRentalsByIds(
+    companyId: string,
+    rentalIds: Array<string | mongoose.Types.ObjectId | null | undefined>,
+    _userId?: string,
+  ): Promise<void> {
+    await completeRentalsByIds(companyId, rentalIds);
+  }
+
   async closeRental(companyId: string, rentalId: string, userId: string) {
     const rental = await Rental.findOne({ _id: rentalId, companyId });
 
@@ -2509,6 +2546,12 @@ class RentalService {
       throw badRequest("Não é possível finalizar aluguel cancelado");
     }
     this.assertAllRentalItemsReturned(rental);
+    const settled = await this.rentalFinancialsAreSettled(companyId, rentalId);
+    if (!settled) {
+      throw badRequest(
+        "Só é possível finalizar quando todos os fechamentos e cobranças estiverem pagos.",
+      );
+    }
 
     //Datas reais
     const pickupDate =
@@ -3622,6 +3665,7 @@ class RentalService {
     // =========================
     await rental.save();
     await this.syncBillingsAfterRentalChange(companyId, rentalId, userId);
+    await this.tryCompleteRentalIfReturnedAndSettled(companyId, rentalId, userId);
 
     const updated = await Rental.findOne({ _id: rentalId, companyId });
     return updated || rental;
@@ -4759,11 +4803,11 @@ class RentalService {
       );
     }
 
-    // Verifica se todos os itens foram realmente devolvidos
-    const notReturned = rental.items.filter((item) => !item.returnActual);
-    if (notReturned.length > 0) {
+    this.assertAllRentalItemsReturned(rental);
+    const settled = await this.rentalFinancialsAreSettled(companyId, rentalId);
+    if (!settled) {
       throw badRequest(
-        `Não é possível finalizar: ${notReturned.length} item(ns) ainda não foi/foram devolvido(s)`,
+        "Só é possível finalizar quando todos os fechamentos e cobranças estiverem pagos.",
       );
     }
 
@@ -5003,6 +5047,8 @@ class RentalService {
     if (serviceBilling) {
       created += 1;
     }
+
+    await this.tryCompleteRentalIfReturnedAndSettled(companyId, rentalId, userId);
 
     return { created, draftsCreated, refreshed };
   }
@@ -6105,6 +6151,8 @@ class RentalService {
 
     if (filters.status) {
       query.status = filters.status;
+    } else {
+      query.status = { $ne: "cancelled" };
     }
 
     if (filters.customerId) {

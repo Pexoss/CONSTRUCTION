@@ -369,6 +369,15 @@ const BillingsPage: React.FC = () => {
     <Layout title="Vencimentos próximos" backTo="/dashboard">
       <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
         <div className="app-container py-8">
+          {status === "cancelled" ? (
+            <div
+              role="status"
+              className="mb-4 rounded-lg border border-gray-300 bg-gray-50 px-4 py-3 text-sm text-gray-800 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
+            >
+              Mostrando só fechamentos <strong>cancelados</strong>. Use Status ou o
+              botão Cancelados para voltar ao dia a dia.
+            </div>
+          ) : null}
           {deadDebtOnly ? (
             <div
               role="status"
@@ -394,6 +403,25 @@ const BillingsPage: React.FC = () => {
               }}
             >
               Vencidos
+            </button>
+            <button
+              className={`px-3 py-2 rounded-lg text-sm font-medium ${
+                status === "cancelled"
+                  ? "bg-gray-800 text-white dark:bg-gray-200 dark:text-gray-900"
+                  : "bg-gray-100 text-gray-700"
+              }`}
+              onClick={() => {
+                patchSearchParams((next) => {
+                  if (status === "cancelled") next.delete("status");
+                  else {
+                    next.set("status", "cancelled");
+                    next.delete("overdue");
+                  }
+                  next.delete("page");
+                });
+              }}
+            >
+              Cancelados
             </button>
             <button
               className={`px-3 py-2 rounded-lg text-sm font-medium ${
@@ -456,7 +484,7 @@ const BillingsPage: React.FC = () => {
                   }}
                   className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
                 >
-                  <option value="">Todos</option>
+                  <option value="">Todos (sem cancelados)</option>
                   <option value="draft">Fechamento previsto</option>
                   <option value="pending_approval">Pendente</option>
                   <option value="approved">A receber</option>

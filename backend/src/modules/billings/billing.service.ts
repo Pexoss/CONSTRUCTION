@@ -28,6 +28,7 @@ import {
   syncChargeDeadDebtFromBillings,
   type DeadDebtMode,
 } from '../../shared/utils/dead-debt-customers.util';
+import { tryCompleteRentalIfReturnedAndSettled } from '../rentals/rental-auto-complete.util';
 
 export function resolveBillingTotal(calculation: {
   subtotal: number;
@@ -1643,6 +1644,12 @@ class BillingService {
     );
 
     const refreshed = await Billing.findById(billing._id);
+
+    await tryCompleteRentalIfReturnedAndSettled(
+      companyId,
+      String(billing.rentalId),
+    );
+
     return refreshed as IBilling;
   }
 
@@ -1673,10 +1680,6 @@ class BillingService {
       query.customerId = filters.customerId;
     }
 
-    if (filters.status) {
-      query.status = filters.status;
-    }
-
     if (filters.startDate || filters.endDate) {
       query.billingDate = {};
       if (filters.startDate) {
@@ -1692,6 +1695,10 @@ class BillingService {
       query.status = { $nin: ['paid', 'cancelled'] };
       /** Vencido = fim do período coberto pelo fechamento já passou (não usa billingDate). */
       query.periodEnd = { ...(query.periodEnd || {}), $lt: today };
+    } else if (filters.status) {
+      query.status = filters.status;
+    } else if (!filters.rentalId) {
+      query.status = { $ne: 'cancelled' };
     }
 
     const page = filters.page || 1;

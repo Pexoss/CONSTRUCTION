@@ -32,6 +32,47 @@ class FinancialService {
     );
   }
 
+  /**
+   * Devolve fechamentos em aberto à fila de cobrança após cancelar a cobrança.
+   * Limpa chargeId/invoiceId (inclusive null residual) para poderem entrar em outra cobrança.
+   */
+  async releaseBillingsFromCharge(
+    companyId: string,
+    chargeId: mongoose.Types.ObjectId | string,
+    billingIds: Array<mongoose.Types.ObjectId | string> = [],
+    options?: { idsOnly?: boolean },
+  ): Promise<void> {
+    const ids = (billingIds || [])
+      .map((id) => {
+        if (id && typeof id === "object" && "_id" in id) {
+          return (id as { _id: mongoose.Types.ObjectId })._id;
+        }
+        return id;
+      })
+      .filter(Boolean);
+    const or: Record<string, unknown>[] = [];
+    if (!options?.idsOnly) {
+      or.push({ chargeId });
+    }
+    if (ids.length) {
+      or.push({ _id: { $in: ids } });
+    }
+    if (!or.length) {
+      return;
+    }
+    await Billing.updateMany(
+      {
+        companyId,
+        status: { $ne: "paid" },
+        $or: or,
+      },
+      {
+        $unset: { chargeId: "", invoiceId: "" },
+        $set: { financialStage: "pending", governance: "charge" },
+      },
+    );
+  }
+
   async attachBillingToInvoice(
     billingId: mongoose.Types.ObjectId | string,
     invoiceId: mongoose.Types.ObjectId | string,
