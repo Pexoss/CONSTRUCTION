@@ -37,7 +37,7 @@ export interface BillingService {
 
 export interface Billing {
   _id: string;
-  rentalId: string | { _id: string; rentalNumber?: string };
+  rentalId?: string | { _id: string; rentalNumber?: string };
   customerId: string | { _id: string; name?: string };
   billingNumber: string;
   billingDate: string;

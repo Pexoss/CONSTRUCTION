@@ -1,8 +1,11 @@
 import { Request, Response, NextFunction } from 'express';
 import billingService from './billing.service';
 import { rentalService } from '../rentals/rental.service';
+import { chargeService } from '../charges/charge.service';
+import { parseCalendarDate } from '../../shared/utils/date-display.util';
 import {
   createBillingSchema,
+  createStandaloneServiceBillingSchema,
   approveBillingSchema,
   rejectBillingSchema,
   markAsPaidSchema,
@@ -33,6 +36,54 @@ class BillingController {
       res.status(201).json({
         success: true,
         data: billing,
+      });
+    } catch (error: any) {
+      next(error);
+    }
+  }
+
+  /**
+   * Fechamento + cobrança só de serviço, sem aluguel.
+   */
+  async createStandaloneService(req: Request, res: Response, next: NextFunction) {
+    try {
+      const companyId = req.companyId!;
+      const userId = req.user!._id.toString();
+      const data = createStandaloneServiceBillingSchema.parse(req.body);
+
+      const serviceDate =
+        typeof data.serviceDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(data.serviceDate)
+          ? parseCalendarDate(data.serviceDate)
+          : data.serviceDate
+            ? new Date(data.serviceDate)
+            : undefined;
+      const dueDate =
+        typeof data.dueDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(data.dueDate)
+          ? parseCalendarDate(data.dueDate)
+          : data.dueDate
+            ? new Date(data.dueDate)
+            : undefined;
+
+      const billing = await billingService.createStandaloneServiceBilling(
+        companyId,
+        userId,
+        {
+          customerId: data.customerId,
+          services: data.services,
+          notes: data.notes,
+          serviceDate: serviceDate || undefined,
+        },
+      );
+
+      const charge = await chargeService.createCharge(companyId, userId, {
+        billingIds: [String(billing._id)],
+        dueDate: dueDate || undefined,
+        notes: data.notes,
+      });
+
+      res.status(201).json({
+        success: true,
+        data: { billing, charge },
       });
     } catch (error: any) {
       next(error);

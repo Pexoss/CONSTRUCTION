@@ -63,7 +63,11 @@ class ChargeService {
     }
 
     const rentalIds = [
-      ...new Set(billings.map((billing) => String(billing.rentalId)).filter(Boolean)),
+      ...new Set(
+        billings
+          .map((billing) => (billing.rentalId ? String(billing.rentalId) : ""))
+          .filter((id) => id && mongoose.Types.ObjectId.isValid(id)),
+      ),
     ];
     if (rentalIds.length > 0) {
       const alreadySelected = new Set(billingIds.map((id) => String(id)));

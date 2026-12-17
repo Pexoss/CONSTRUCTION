@@ -411,7 +411,7 @@ class InvoiceService {
       }
     }
 
-    const rentalId = billings[0].rentalId;
+    const rentalId = billings.find((billing) => billing.rentalId)?.rentalId;
 
     const items: Array<{
       description: string;
@@ -505,7 +505,7 @@ class InvoiceService {
         ...(issuer.issuerCnpj ? { issuerCnpj: issuer.issuerCnpj } : {}),
         ...(issuer.issuerLabel ? { issuerLabel: issuer.issuerLabel } : {}),
         billingIds: billingIdsEmissionOrder,
-        rentalId,
+        ...(rentalId ? { rentalId } : {}),
         customerId: billings[0].customerId,
         items,
         subtotal,

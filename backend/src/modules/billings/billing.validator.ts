@@ -9,6 +9,22 @@ export const createBillingSchema = z.object({
   discountReason: z.string().optional(),
 });
 
+export const createStandaloneServiceBillingSchema = z.object({
+  customerId: z.string().min(1, "Cliente é obrigatório"),
+  services: z
+    .array(
+      z.object({
+        description: z.string().trim().min(1, "Informe a descrição do serviço"),
+        quantity: z.number().int().min(1, "Quantidade deve ser pelo menos 1"),
+        price: z.number().positive("Informe um valor maior que zero"),
+      }),
+    )
+    .min(1, "Inclua ao menos um serviço"),
+  notes: z.string().optional(),
+  serviceDate: dateOnlyOrDateTime.optional(),
+  dueDate: dateOnlyOrDateTime.optional(),
+});
+
 export const approveBillingSchema = z.object({
   notes: z.string().optional(),
 });

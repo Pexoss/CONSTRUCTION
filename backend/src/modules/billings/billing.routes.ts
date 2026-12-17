@@ -11,6 +11,11 @@ router.use(tenantMiddleware);
 
 router.get('/', billingController.getBillings.bind(billingController));
 router.post(
+  '/standalone-service',
+  requireFinancialManager,
+  billingController.createStandaloneService.bind(billingController),
+);
+router.post(
   '/sync-missing-rentals',
   requireFinancialManager,
   billingController.syncMissingRentals.bind(billingController),

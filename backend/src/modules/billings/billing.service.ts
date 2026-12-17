@@ -6,6 +6,7 @@ import {
 } from '../../shared/utils/rental-period.util';
 import { Billing } from './billing.model';
 import { Rental } from '../rentals/rental.model';
+import { Customer } from '../customers/customer.model';
 import { Item } from '../inventory/item.model';
 import { IBilling, IBillingCalculation, RentalType, BillingStatus } from './billing.types';
 import mongoose from 'mongoose';
@@ -658,6 +659,11 @@ class BillingService {
     if (billing.status === 'paid' || billing.status === 'cancelled') {
       throw new Error('Não é possível atualizar fechamento pago ou cancelado');
     }
+    if (!billing.rentalId) {
+      throw new Error(
+        'Fechamento de serviço avulso não é atualizado a partir de aluguel. Edite o valor ou cancele e gere outro.',
+      );
+    }
 
     const rental = await Rental.findOne({ _id: billing.rentalId, companyId })
       .populate('items.itemId')
@@ -722,6 +728,11 @@ class BillingService {
     if (!billing) throw new Error('Billing not found');
     if (billing.status === 'paid' || billing.status === 'cancelled') {
       throw new Error('Não é possível atualizar fechamento pago ou cancelado');
+    }
+    if (!billing.rentalId) {
+      throw new Error(
+        'Fechamento de serviço avulso não é atualizado a partir de aluguel. Edite o valor ou cancele e gere outro.',
+      );
     }
 
     const rental = await Rental.findOne({ _id: billing.rentalId, companyId })
@@ -1111,6 +1122,86 @@ class BillingService {
       userId,
       { notes: rental.notes, status: 'approved' },
     );
+  }
+
+  /**
+   * Fechamento só de serviço, sem aluguel — para cobrança/fatura avulsa
+   * (manutenção, frete extra, etc.).
+   */
+  async createStandaloneServiceBilling(
+    companyId: string,
+    userId: string,
+    data: {
+      customerId: string;
+      services: Array<{ description: string; quantity: number; price: number }>;
+      notes?: string;
+      serviceDate?: Date;
+    },
+  ): Promise<IBilling> {
+    const customer = await Customer.findOne({ _id: data.customerId, companyId });
+    if (!customer) {
+      throw new Error("Cliente não encontrado");
+    }
+
+    const services = data.services.map((row) => {
+      const quantity = Math.max(1, Math.round(Number(row.quantity)));
+      const price = Number(Number(row.price).toFixed(2));
+      const description = String(row.description || "").trim();
+      if (!description) {
+        throw new Error("Informe a descrição de cada serviço");
+      }
+      if (!Number.isFinite(price) || price <= 0) {
+        throw new Error("Informe um valor maior que zero para cada serviço");
+      }
+      return {
+        description,
+        quantity,
+        price,
+        subtotal: Number((quantity * price).toFixed(2)),
+      };
+    });
+    const servicesSubtotal = Number(
+      services.reduce((sum, row) => sum + row.subtotal, 0).toFixed(2),
+    );
+    if (servicesSubtotal <= 0.01) {
+      throw new Error("O total dos serviços deve ser maior que zero");
+    }
+
+    const serviceDate = data.serviceDate ? new Date(data.serviceDate) : new Date();
+    serviceDate.setHours(0, 0, 0, 0);
+
+    const notes = String(data.notes || "").trim();
+
+    return createBillingWithRetry({
+      companyId,
+      customerId: customer._id,
+      billingDate: new Date(),
+      periodStart: serviceDate,
+      periodEnd: serviceDate,
+      rentalType: "daily",
+      calculation: {
+        baseRate: 0,
+        periodsCompleted: 1,
+        extraDays: 0,
+        chargeExtraPeriod: false,
+        baseAmount: 0,
+        servicesAmount: servicesSubtotal,
+        subtotal: servicesSubtotal,
+        discount: 0,
+        total: servicesSubtotal,
+      },
+      items: [],
+      services,
+      status: "approved",
+      financialStage: "pending",
+      governance: "charge",
+      outstandingAmount: servicesSubtotal,
+      approvalRequired: false,
+      requestedBy: userId,
+      notes: notes || "Serviço avulso",
+      isDeadDebt: Boolean(customer.isDeadDebt),
+      deadDebtAt: customer.isDeadDebt ? new Date() : undefined,
+    });
   }
 
   async createPeriodicBilling(
@@ -1637,7 +1728,9 @@ class BillingService {
         description: `Recebimento do fechamento ${billing.billingNumber}`,
         dueDate: billing.periodEnd,
         paidDate: paidAt,
-        relatedTo: { type: 'rental', id: new mongoose.Types.ObjectId(String(billing.rentalId)) },
+        relatedTo: billing.rentalId
+          ? { type: 'rental', id: new mongoose.Types.ObjectId(String(billing.rentalId)) }
+          : { type: 'other', id: billing._id as mongoose.Types.ObjectId },
         paymentMethod,
       },
       String(billing.requestedBy)
@@ -1645,10 +1738,12 @@ class BillingService {
 
     const refreshed = await Billing.findById(billing._id);
 
-    await tryCompleteRentalIfReturnedAndSettled(
-      companyId,
-      String(billing.rentalId),
-    );
+    if (billing.rentalId) {
+      await tryCompleteRentalIfReturnedAndSettled(
+        companyId,
+        String(billing.rentalId),
+      );
+    }
 
     return refreshed as IBilling;
   }

@@ -136,6 +136,20 @@ export const billingService = {
     return response.data;
   },
 
+  createStandaloneService: async (data: {
+    customerId: string;
+    services: Array<{ description: string; quantity: number; price: number }>;
+    notes?: string;
+    serviceDate?: string;
+    dueDate?: string;
+  }) => {
+    const response = await api.post<{
+      success: boolean;
+      data: { billing: Billing; charge: unknown };
+    }>("/billings/standalone-service", data);
+    return response.data;
+  },
+
   runDailySync: async () => {
     const response = await api.post<{
       success: boolean;

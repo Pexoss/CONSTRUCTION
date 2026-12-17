@@ -166,7 +166,6 @@ const BillingSchema = new Schema<IBilling>(
     rentalId: {
       type: Schema.Types.ObjectId,
       ref: 'Rental',
-      required: [true, 'Rental ID is required'],
       index: true,
     },
     customerId: {

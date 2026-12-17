@@ -93,6 +93,27 @@ const getChargeLatestPaymentPaidAtIso = (charge: any): string | undefined => {
 const isChargeEditLocked = (charge: any): boolean =>
   charge?.status === "paid" || charge?.status === "cancelled";
 
+const billingHasRentalLink = (billing: any): boolean => {
+  const rental = billing?.rentalId;
+  if (rental == null || rental === "") return false;
+  if (typeof rental === "object") {
+    return Boolean(rental._id || rental.id);
+  }
+  return String(rental).trim().length > 0;
+};
+
+type StandaloneServiceRow = {
+  description: string;
+  quantity: string;
+  price: string;
+};
+
+const emptyStandaloneServiceRow = (): StandaloneServiceRow => ({
+  description: "",
+  quantity: "1",
+  price: "",
+});
+
 const invoiceStatusLabel: Record<string, string> = {
   draft: "Rascunho",
   sent: "Enviada",
@@ -455,6 +476,18 @@ const FinancialCenterPage: React.FC = () => {
     string[]
   >([]);
   const [invoiceModalNotes, setInvoiceModalNotes] = useState<string>("");
+  const [showStandaloneServiceModal, setShowStandaloneServiceModal] = useState(false);
+  const [standaloneCustomerSearch, setStandaloneCustomerSearch] = useState("");
+  const [standaloneCustomerId, setStandaloneCustomerId] = useState("");
+  const [standaloneCustomerName, setStandaloneCustomerName] = useState("");
+  const [standaloneCustomerIsDeadDebt, setStandaloneCustomerIsDeadDebt] = useState(false);
+  const [standaloneShowCustomerDropdown, setStandaloneShowCustomerDropdown] = useState(false);
+  const [standaloneServices, setStandaloneServices] = useState<StandaloneServiceRow[]>([
+    emptyStandaloneServiceRow(),
+  ]);
+  const [standaloneNotes, setStandaloneNotes] = useState("");
+  const [standaloneServiceDate, setStandaloneServiceDate] = useState(todayDateInputValue());
+  const [standaloneDueDate, setStandaloneDueDate] = useState(todayDateInputValue());
   const [refreshPreviewModal, setRefreshPreviewModal] = useState<{
     billingId: string;
     billingNumber: string;
@@ -646,12 +679,16 @@ const FinancialCenterPage: React.FC = () => {
   });
 
   const customerPickerOptions = useMemo(() => {
-    const map = new Map<string, { id: string; name: string; cpfCnpj?: string }>();
+    const map = new Map<
+      string,
+      { id: string; name: string; cpfCnpj?: string; isDeadDebt?: boolean }
+    >();
     for (const c of boardCustomersCatalog?.data ?? []) {
       map.set(String(c._id), {
         id: String(c._id),
         name: c.name?.trim() || "Cliente",
         cpfCnpj: c.cpfCnpj,
+        isDeadDebt: Boolean(c.isDeadDebt),
       });
     }
     for (const billing of billings) {
@@ -697,6 +734,33 @@ const FinancialCenterPage: React.FC = () => {
   );
   const hasMixedCustomers = selectedCustomerIds.length > 1;
 
+  const filteredStandaloneCustomers = useMemo(() => {
+    const raw = standaloneCustomerSearch.trim();
+    const qDigits = raw.replace(/\D/g, "");
+    if (!raw && qDigits.length === 0) {
+      return [];
+    }
+    const folded = foldAccents(raw);
+    return customerPickerOptions.filter((c) => {
+      const matchesName = foldAccents(c.name).includes(folded);
+      const docDigits = String(c.cpfCnpj || "").replace(/\D/g, "");
+      const matchesDoc = qDigits.length > 0 && docDigits.includes(qDigits);
+      return matchesName || matchesDoc;
+    });
+  }, [standaloneCustomerSearch, customerPickerOptions]);
+
+  const resetStandaloneServiceForm = () => {
+    setStandaloneCustomerSearch("");
+    setStandaloneCustomerId("");
+    setStandaloneCustomerName("");
+    setStandaloneCustomerIsDeadDebt(false);
+    setStandaloneShowCustomerDropdown(false);
+    setStandaloneServices([emptyStandaloneServiceRow()]);
+    setStandaloneNotes("");
+    setStandaloneServiceDate(todayDateInputValue());
+    setStandaloneDueDate(todayDateInputValue());
+  };
+
   const createChargeMutation = useMutation({
     mutationFn: () =>
       chargeService.create({
@@ -710,6 +774,41 @@ const FinancialCenterPage: React.FC = () => {
     onError: (error: any) => {
       const message = error?.response?.data?.message || "Não foi possível criar a cobrança.";
       toast.error(message);
+    },
+  });
+
+  const createStandaloneServiceMutation = useMutation({
+    mutationFn: () => {
+      const services = standaloneServices
+        .map((row) => ({
+          description: row.description.trim(),
+          quantity: Math.max(1, Math.round(Number(row.quantity) || 0)),
+          price: parseMoneyBr(row.price),
+        }))
+        .filter((row) => row.description && Number.isFinite(row.price) && row.price > 0);
+      return billingService.createStandaloneService({
+        customerId: standaloneCustomerId,
+        services,
+        notes: standaloneNotes.trim() || undefined,
+        serviceDate: standaloneServiceDate || undefined,
+        dueDate: standaloneDueDate || undefined,
+      });
+    },
+    onSuccess: () => {
+      toast.success(
+        "Serviço lançado. A cobrança já está na aba Cobranças; dali você gera a fatura.",
+      );
+      setShowStandaloneServiceModal(false);
+      resetStandaloneServiceForm();
+      queryClient.invalidateQueries({ queryKey: ["financial-board"] });
+      queryClient.invalidateQueries({ queryKey: ["billings"] });
+      queryClient.invalidateQueries({ queryKey: ["charges"] });
+      setActiveTab("charges");
+    },
+    onError: (error: any) => {
+      toast.error(
+        error?.response?.data?.message || "Não foi possível lançar o serviço avulso.",
+      );
     },
   });
 
@@ -1828,6 +1927,18 @@ const FinancialCenterPage: React.FC = () => {
             >
               Faturas
             </button>
+            {canManageFinancialUser ? (
+              <button
+                type="button"
+                className="px-3 py-1.5 rounded-md text-sm font-medium bg-emerald-600 text-white hover:bg-emerald-700"
+                onClick={() => {
+                  resetStandaloneServiceForm();
+                  setShowStandaloneServiceModal(true);
+                }}
+              >
+                Cobrar serviço avulso
+              </button>
+            ) : null}
             <button
               type="button"
               className={`ml-auto px-3 py-1.5 rounded-md text-sm font-medium ${
@@ -1994,8 +2105,9 @@ const FinancialCenterPage: React.FC = () => {
                                 ? it.itemId.name
                                 : "Item",
                           );
-                          const tipo =
-                            rentalTypeLabel[String(bill.rentalType || "")] || bill.rentalType || "—";
+                          const tipo = !billingHasRentalLink(bill)
+                            ? "Serviço"
+                            : rentalTypeLabel[String(bill.rentalType || "")] || bill.rentalType || "—";
                           const canSelectForCharge = isBillingEligibleForCharge(bill);
                           const isHighlighted = highlightBillingId === String(bill._id);
                           const billingIsDeadDebt = Boolean(
@@ -2067,7 +2179,8 @@ const FinancialCenterPage: React.FC = () => {
                                 )}
                               </td>
                               <td className="px-2 py-2 max-w-[160px] truncate" title={bill.rentalId?.workAddress?.workName || ""}>
-                                {bill.rentalId?.workAddress?.workName || "—"}
+                                {bill.rentalId?.workAddress?.workName ||
+                                  (!billingHasRentalLink(bill) ? "Serviço avulso" : "—")}
                               </td>
                               <td className="px-2 py-2 whitespace-nowrap">
                                 {stageLabel[String(bill.financialStage)] || bill.financialStage || "—"}
@@ -2175,7 +2288,9 @@ const FinancialCenterPage: React.FC = () => {
                                         className="px-2 py-0.5 border rounded text-xs text-red-600"
                                         onClick={() => {
                                           const ok = window.confirm(
-                                            "Cancelar este fechamento? Depois você pode gerar um novo em “Atualizar fechamentos” no aluguel.",
+                                            billingHasRentalLink(bill)
+                                              ? "Cancelar este fechamento? Depois você pode gerar um novo em “Atualizar fechamentos” no aluguel."
+                                              : "Cancelar este fechamento de serviço avulso?",
                                           );
                                           if (!ok) return;
                                           cancelBillingMutation.mutate(bill._id);
@@ -2184,7 +2299,9 @@ const FinancialCenterPage: React.FC = () => {
                                         Cancelar
                                       </button>
                                       ) : null}
-                                      {bill.status !== "paid" && bill.status !== "cancelled" ? (
+                                      {bill.status !== "paid" &&
+                                      bill.status !== "cancelled" &&
+                                      billingHasRentalLink(bill) ? (
                                         <button
                                           type="button"
                                           className="px-2 py-0.5 border rounded text-xs"
@@ -3396,6 +3513,247 @@ const FinancialCenterPage: React.FC = () => {
                   Imprimir PDF
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showStandaloneServiceModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-xl bg-white dark:bg-gray-900 shadow-xl border border-gray-200 dark:border-gray-700">
+            <div className="px-5 py-4 border-b border-gray-200 dark:border-gray-700">
+              <h3 className="text-lg font-semibold text-gray-900 dark:text-white">
+                Cobrar serviço avulso
+              </h3>
+              <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
+                Gera um fechamento e uma cobrança sem aluguel. Depois, na aba Cobranças, emita a fatura.
+              </p>
+            </div>
+            <div className="px-5 py-4 space-y-4">
+              <div className="relative">
+                <label className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">
+                  Cliente
+                </label>
+                <input
+                  value={standaloneCustomerId ? standaloneCustomerName : standaloneCustomerSearch}
+                  onChange={(e) => {
+                    if (standaloneCustomerId) return;
+                    setStandaloneCustomerSearch(e.target.value);
+                    setStandaloneShowCustomerDropdown(true);
+                  }}
+                  onFocus={() => {
+                    if (!standaloneCustomerId) setStandaloneShowCustomerDropdown(true);
+                  }}
+                  onBlur={() => {
+                    window.setTimeout(() => setStandaloneShowCustomerDropdown(false), 200);
+                  }}
+                  placeholder="Buscar cliente por nome ou documento"
+                  className="w-full border rounded-md px-2 py-2 pr-9 text-sm bg-white dark:bg-gray-900"
+                />
+                {standaloneCustomerId ? (
+                  <button
+                    type="button"
+                    className="absolute right-1 bottom-1 rounded p-1.5 text-gray-400 hover:text-gray-700"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setStandaloneCustomerId("");
+                      setStandaloneCustomerName("");
+                      setStandaloneCustomerIsDeadDebt(false);
+                      setStandaloneCustomerSearch("");
+                    }}
+                  >
+                    ✕
+                  </button>
+                ) : null}
+                {standaloneShowCustomerDropdown &&
+                !standaloneCustomerId &&
+                filteredStandaloneCustomers.length > 0 ? (
+                  <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-56 overflow-y-auto rounded-md border border-gray-200 bg-white shadow-lg dark:border-gray-600 dark:bg-gray-800">
+                    {filteredStandaloneCustomers.slice(0, 25).map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        className="w-full px-3 py-2 text-left text-sm hover:bg-gray-100 dark:hover:bg-gray-700"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          setStandaloneCustomerId(c.id);
+                          setStandaloneCustomerName(c.name);
+                          setStandaloneCustomerIsDeadDebt(Boolean(c.isDeadDebt));
+                          setStandaloneCustomerSearch("");
+                          setStandaloneShowCustomerDropdown(false);
+                        }}
+                      >
+                        <span className="font-medium text-gray-900 dark:text-gray-100">{c.name}</span>
+                        {c.cpfCnpj ? (
+                          <span className="mt-0.5 block text-2xs text-gray-500">
+                            {formatDocumentForDisplay(String(c.cpfCnpj))}
+                          </span>
+                        ) : null}
+                        {c.isDeadDebt ? (
+                          <span className="mt-0.5 block text-2xs text-amber-700">Dívida morta</span>
+                        ) : null}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+                {standaloneCustomerIsDeadDebt ? (
+                  <p className="mt-1 text-2xs text-amber-700 dark:text-amber-300">
+                    Este cliente está marcado como dívida morta. Confirme com cuidado ao lançar.
+                  </p>
+                ) : null}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">
+                    Data do serviço
+                  </label>
+                  <input
+                    type="date"
+                    value={standaloneServiceDate}
+                    onChange={(e) => setStandaloneServiceDate(e.target.value)}
+                    className="w-full border rounded-md px-2 py-2 text-sm bg-white dark:bg-gray-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">
+                    Vencimento da cobrança
+                  </label>
+                  <input
+                    type="date"
+                    value={standaloneDueDate}
+                    onChange={(e) => setStandaloneDueDate(e.target.value)}
+                    className="w-full border rounded-md px-2 py-2 text-sm bg-white dark:bg-gray-900"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-xs font-medium text-gray-600 dark:text-gray-300">Serviços</p>
+                {standaloneServices.map((row, index) => (
+                  <div key={index} className="grid grid-cols-12 gap-2 items-start">
+                    <input
+                      value={row.description}
+                      onChange={(e) => {
+                        const next = [...standaloneServices];
+                        next[index] = { ...next[index], description: e.target.value };
+                        setStandaloneServices(next);
+                      }}
+                      placeholder="Ex.: Manutenção de betoneira"
+                      className="col-span-6 border rounded-md px-2 py-2 text-sm bg-white dark:bg-gray-900"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      value={row.quantity}
+                      onChange={(e) => {
+                        const next = [...standaloneServices];
+                        next[index] = { ...next[index], quantity: e.target.value };
+                        setStandaloneServices(next);
+                      }}
+                      className="col-span-2 border rounded-md px-2 py-2 text-sm bg-white dark:bg-gray-900"
+                    />
+                    <input
+                      value={row.price}
+                      onChange={(e) => {
+                        const next = [...standaloneServices];
+                        next[index] = {
+                          ...next[index],
+                          price: formatMoneyInputBrLive(e.target.value),
+                        };
+                        setStandaloneServices(next);
+                      }}
+                      onBlur={(e) => {
+                        const next = [...standaloneServices];
+                        next[index] = {
+                          ...next[index],
+                          price: formatMoneyInputBr(e.target.value),
+                        };
+                        setStandaloneServices(next);
+                      }}
+                      placeholder="R$ 0,00"
+                      className="col-span-3 border rounded-md px-2 py-2 text-sm bg-white dark:bg-gray-900"
+                    />
+                    {standaloneServices.length > 1 ? (
+                      <button
+                        type="button"
+                        className="col-span-1 text-red-600 text-sm py-2"
+                        onClick={() =>
+                          setStandaloneServices(standaloneServices.filter((_, i) => i !== index))
+                        }
+                      >
+                        ✕
+                      </button>
+                    ) : (
+                      <span className="col-span-1" />
+                    )}
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  className="text-sm text-indigo-600 dark:text-indigo-400"
+                  onClick={() =>
+                    setStandaloneServices([...standaloneServices, emptyStandaloneServiceRow()])
+                  }
+                >
+                  + Adicionar serviço
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">
+                  Observações
+                </label>
+                <textarea
+                  value={standaloneNotes}
+                  onChange={(e) => setStandaloneNotes(e.target.value)}
+                  rows={2}
+                  className="w-full border rounded-md px-2 py-2 text-sm bg-white dark:bg-gray-900"
+                  placeholder="Opcional"
+                />
+              </div>
+            </div>
+            <div className="px-5 py-4 border-t border-gray-200 dark:border-gray-700 flex justify-end gap-2">
+              <button
+                type="button"
+                className="px-3 py-1.5 border rounded-md text-sm"
+                onClick={() => {
+                  setShowStandaloneServiceModal(false);
+                  resetStandaloneServiceForm();
+                }}
+                disabled={createStandaloneServiceMutation.isPending}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                className="px-4 py-1.5 bg-emerald-600 text-white rounded-md text-sm disabled:opacity-50"
+                disabled={createStandaloneServiceMutation.isPending}
+                onClick={() => {
+                  if (!standaloneCustomerId) {
+                    toast.info("Selecione o cliente.");
+                    return;
+                  }
+                  const valid = standaloneServices.filter((row) => {
+                    const price = parseMoneyBr(row.price);
+                    return row.description.trim() && Number.isFinite(price) && price > 0;
+                  });
+                  if (!valid.length) {
+                    toast.info("Informe descrição e valor de ao menos um serviço.");
+                    return;
+                  }
+                  if (standaloneCustomerIsDeadDebt) {
+                    const ok = window.confirm(
+                      "Este cliente está marcado como dívida morta. Lançar o serviço mesmo assim?",
+                    );
+                    if (!ok) return;
+                  }
+                  createStandaloneServiceMutation.mutate();
+                }}
+              >
+                {createStandaloneServiceMutation.isPending ? "Lançando…" : "Gerar cobrança"}
+              </button>
             </div>
           </div>
         </div>

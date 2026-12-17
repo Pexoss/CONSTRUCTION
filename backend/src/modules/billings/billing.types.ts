@@ -54,7 +54,8 @@ export interface IBillingEarlyReturn {
 
 export interface IBilling extends Document {
   companyId: mongoose.Types.ObjectId;
-  rentalId: mongoose.Types.ObjectId;
+  /** Ausente em fechamento de serviço avulso (sem aluguel). */
+  rentalId?: mongoose.Types.ObjectId;
   customerId: mongoose.Types.ObjectId;
   
   billingNumber: string; // Ex: "FCH-2025-0001"
